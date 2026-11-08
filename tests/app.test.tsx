@@ -27,6 +27,7 @@ let downloadedBlob: Blob | null = null;
 let clickedDownload = "";
 
 beforeAll(() => {
+  vi.stubGlobal("scrollTo", () => {});
   // jsdom does not implement the browser's native dialog or download surfaces.
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
     configurable: true,
@@ -56,6 +57,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
+  window.history.replaceState(null, "", "/planner");
   downloadedBlob = null;
   clickedDownload = "";
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
@@ -71,6 +73,29 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+async function openOptions(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+) {
+  await user.click(screen.getByLabelText(`Options for ${name}`));
+}
+
+async function openSettings(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(
+    within(
+      screen.getByRole("navigation", { name: "Mobile navigation" }),
+    ).getByRole("link", { name: "Settings" }),
+  );
+}
+
+async function openPlanner(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(
+    within(
+      screen.getByRole("navigation", { name: "Main navigation" }),
+    ).getByRole("link", { name: "Planner" }),
+  );
+}
+
 function storedMeals() {
   return loadMeals().meals;
 }
@@ -82,9 +107,7 @@ async function addMeal(
   date?: string,
   note?: string,
 ) {
-  await user.click(
-    screen.getByRole("button", { name: "Add meal" }),
-  );
+  await user.click(screen.getByRole("button", { name: "Add meal" }));
   const dialog = within(screen.getByRole("dialog"));
   await user.type(dialog.getByLabelText(/Meal name/), name);
   await user.click(dialog.getByRole("radio", { name: category }));
@@ -118,11 +141,7 @@ describe("meal planner integration", () => {
     const user = userEvent.setup();
     const app = render(<App />);
     expect(screen.getByText("0 meals planned")).toBeTruthy();
-    expect(
-      screen.getAllByText(
-        /A good day starts here|A little midday pause|End the day deliciously|For the in-between/,
-      ),
-    ).toHaveLength(4);
+    expect(screen.getAllByText("Nothing planned yet.")).toHaveLength(4);
 
     await addMeal(
       user,
@@ -142,6 +161,7 @@ describe("meal planner integration", () => {
       { name: "Rice and beans", category: "lunch", date: todayKey(), note: "" },
     ]);
 
+    await openOptions(user, "Toast and eggs");
     await user.click(
       screen.getByRole("button", { name: "Edit Toast and eggs details" }),
     );
@@ -149,6 +169,9 @@ describe("meal planner integration", () => {
     await user.clear(dialog.getByLabelText(/Meal name/));
     await user.type(dialog.getByLabelText(/Meal name/), "Avocado toast");
     await user.click(dialog.getByRole("button", { name: "Save changes" }));
+    expect(document.activeElement).toBe(
+      screen.getByLabelText("Options for Avocado toast"),
+    );
     const originalId = storedMeals()[0].id;
     app.unmount();
     render(<App />);
@@ -171,6 +194,7 @@ describe("meal planner integration", () => {
       "Use the last carrots",
     );
     const original = storedMeals()[0];
+    await openOptions(user, "Roasted vegetables");
     await user.click(
       screen.getByRole("button", { name: "Delete Roasted vegetables" }),
     );
@@ -188,7 +212,8 @@ describe("meal planner integration", () => {
     render(<App />);
     await addMeal(user, "Jollof rice", "Dinner", "2026-12-31", "With plantain");
     const original = storedMeals()[0];
-    await user.click(screen.getByRole("tab", { name: "This Week" }));
+    await user.click(screen.getByRole("tab", { name: "Week" }));
+    await openOptions(user, "Jollof rice");
     await user.click(
       screen.getByRole("button", { name: "Copy Jollof rice to another day" }),
     );
@@ -209,9 +234,15 @@ describe("meal planner integration", () => {
     fireEvent.change(screen.getByLabelText("Jump to date"), {
       target: { value: "2026-12-31" },
     });
+    await openOptions(user, "Jollof rice");
     await user.click(
-      screen.getByRole("button", { name: "Repeat Jollof rice next week" }),
+      screen.getByRole("button", { name: "Repeat Jollof rice" }),
     );
+    const repeatDialog = within(screen.getByRole("dialog"));
+    expect(
+      repeatDialog.getByRole("button", { name: /Remove January 7, 2027/ }),
+    ).toBeTruthy();
+    await user.click(repeatDialog.getByRole("button", { name: "Repeat meal" }));
     expect(storedMeals()).toHaveLength(3);
     const repeated = storedMeals().find((meal) => meal.date === "2027-01-07")!;
     expect(repeated).toMatchObject({
@@ -230,6 +261,92 @@ describe("meal planner integration", () => {
     );
   });
 
+  it("moves an existing meal without making a copy", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await addMeal(
+      user,
+      "Vegetable stew",
+      "Dinner",
+      "2026-12-31",
+      "Save a portion",
+    );
+    const original = storedMeals()[0];
+    await openOptions(user, original.name);
+    await user.click(
+      screen.getByRole("button", { name: "Move Vegetable stew" }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText(/^Date/), {
+      target: { value: "2027-01-02" },
+    });
+    await user.click(dialog.getByRole("button", { name: "Save changes" }));
+    expect(storedMeals()).toEqual([{ ...original, date: "2027-01-02" }]);
+    expect(
+      (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
+    ).toBe("2027-01-02");
+    expect(
+      screen.getByRole("button", { name: "Edit Vegetable stew" }),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Jump to date"), {
+      target: { value: "2026-12-31" },
+    });
+    expect(
+      screen.queryByRole("button", { name: "Edit Vegetable stew" }),
+    ).toBeNull();
+  });
+
+  it("repeats a meal on multiple chosen dates and requires a selection", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await addMeal(
+      user,
+      "Rice bowl",
+      "Lunch",
+      "2026-12-31",
+      "With roasted squash",
+    );
+    const original = storedMeals()[0];
+    await openOptions(user, original.name);
+    await user.click(screen.getByRole("button", { name: "Repeat Rice bowl" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await user.click(
+      dialog.getByRole("button", { name: "Remove January 7, 2027" }),
+    );
+    await user.click(dialog.getByRole("button", { name: "Repeat meal" }));
+    expect(dialog.getByRole("alert").textContent).toBe(
+      "Choose at least one date for this meal.",
+    );
+    expect(storedMeals()).toEqual([original]);
+    await user.click(
+      dialog.getByRole("button", {
+        name: /Repeat on Saturday, January 9, 2027/,
+      }),
+    );
+    await user.click(
+      dialog.getByRole("button", {
+        name: /Repeat on Tuesday, January 12, 2027/,
+      }),
+    );
+    expect(
+      dialog
+        .getByRole("button", { name: /Repeat on Thursday, December 31, 2026/ })
+        .getAttribute("disabled"),
+    ).not.toBeNull();
+    await user.click(dialog.getByRole("button", { name: "Repeat meal" }));
+    expect(storedMeals().map((meal) => meal.date)).toEqual([
+      "2026-12-31",
+      "2027-01-09",
+      "2027-01-12",
+    ]);
+    expect(new Set(storedMeals().map((meal) => meal.id)).size).toBe(3);
+    expect(storedMeals().slice(1)).toMatchObject([
+      { name: original.name, category: original.category, note: original.note },
+      { name: original.name, category: original.category, note: original.note },
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("navigates day, Monday-first week, and month views across month and year boundaries", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -245,7 +362,7 @@ describe("meal planner integration", () => {
       (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
     ).toBe("2026-12-31");
 
-    await user.click(screen.getByRole("tab", { name: "This Week" }));
+    await user.click(screen.getByRole("tab", { name: "Week" }));
     const weeklyAdds = screen.getAllByRole("button", { name: /^Add meal for/ });
     expect(
       weeklyAdds.map((button) => button.getAttribute("aria-label")),
@@ -262,7 +379,7 @@ describe("meal planner integration", () => {
     expect(
       (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
     ).toBe("2027-01-07");
-    await user.click(screen.getByRole("tab", { name: "This Month" }));
+    await user.click(screen.getByRole("tab", { name: "Month" }));
     await user.click(screen.getByRole("button", { name: "Previous month" }));
     expect(
       (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
@@ -298,12 +415,8 @@ describe("meal planner integration", () => {
     render(<App />);
     await addMeal(user, "Fresh fruit", "Snack");
     const original = storedMeals()[0];
-    await user.click(screen.getByRole("button", { name: "Back up & restore" }));
-    await user.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: /Download a backup/,
-      }),
-    );
+    await openSettings(user);
+    await user.click(screen.getByRole("button", { name: /Export data/ }));
     expect(clickedDownload).toBe(`on-my-plate-${todayKey()}.json`);
     expect(downloadedBlob).toBeTruthy();
     expect(JSON.parse(await blobText(downloadedBlob!))).toMatchObject({
@@ -318,6 +431,12 @@ describe("meal planner integration", () => {
       date: todayKey(),
       note: "With bread",
     };
+    const chooseFile = vi.spyOn(
+      screen.getByLabelText("Restore JSON backup"),
+      "click",
+    );
+    await user.click(screen.getByRole("button", { name: /Import data/ }));
+    expect(chooseFile).toHaveBeenCalledOnce();
     await user.upload(
       screen.getByLabelText("Restore JSON backup"),
       uploadFile(createBackup([restored])),
@@ -328,11 +447,12 @@ describe("meal planner integration", () => {
       screen.getByRole("button", { name: "Restore this backup" }),
     );
     expect(storedMeals()).toEqual([restored]);
+    await openPlanner(user);
     expect(screen.getByText("With bread")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(storedMeals()).toEqual([original]);
 
-    await user.click(screen.getByRole("button", { name: "Back up & restore" }));
+    await openSettings(user);
     await user.upload(
       screen.getByLabelText("Restore JSON backup"),
       uploadFile(createBackup([restored])),
@@ -343,12 +463,61 @@ describe("meal planner integration", () => {
     expect(storedMeals()).toEqual([original]);
   });
 
+  it("shows a disabled loading state while reading a backup and keeps the plan when import is cancelled", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await addMeal(user, "Keep my breakfast", "Breakfast");
+    const original = storedMeals();
+    await openSettings(user);
+
+    let resolveRead!: (text: string) => void;
+    const pendingRead = new Promise<string>((resolve) => {
+      resolveRead = resolve;
+    });
+    const file = new File(["pending"], "slow-backup.json", {
+      type: "application/json",
+    });
+    Object.defineProperty(file, "text", { value: () => pendingRead });
+    await user.upload(screen.getByLabelText("Restore JSON backup"), file);
+
+    const loading = screen.getByRole("button", { name: /Reading backup…/ });
+    expect((loading as HTMLButtonElement).disabled).toBe(true);
+    expect(loading.getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(storedMeals()).toEqual(original);
+
+    const imported: Meal = {
+      id: "import-after-reading",
+      name: "A different meal",
+      category: "dinner",
+      date: todayKey(),
+      note: "",
+    };
+    await act(async () => {
+      resolveRead(createBackup([imported]));
+      await pendingRead;
+    });
+    const confirmation = within(await screen.findByRole("dialog"));
+    expect(
+      confirmation.getByRole("button", { name: "Restore this backup" }),
+    ).toBeTruthy();
+    expect(storedMeals()).toEqual(original);
+    await user.click(
+      confirmation.getByRole("button", { name: "Keep current plan" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const importButton = screen.getByRole("button", { name: /Import data/ });
+    expect((importButton as HTMLButtonElement).disabled).toBe(false);
+    expect(importButton.getAttribute("aria-busy")).toBe("false");
+    expect(storedMeals()).toEqual(original);
+  });
+
   it("rejects malformed backup files without changing the current plan", async () => {
     const user = userEvent.setup();
     render(<App />);
     await addMeal(user, "Porridge");
     const saved = localStorage.getItem(STORAGE_KEY);
-    await user.click(screen.getByRole("button", { name: "Back up & restore" }));
+    await openSettings(user);
     await user.upload(
       screen.getByLabelText("Restore JSON backup"),
       uploadFile("{invalid"),
@@ -365,18 +534,14 @@ describe("meal planner integration", () => {
     localStorage.setItem(STORAGE_KEY, "{damaged-original");
     render(<App />);
     expect(screen.getByText(/Your saved meals could not be read/)).toBeTruthy();
-    await user.click(
-      screen.getByRole("button", { name: "Add meal" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add meal" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(localStorage.getItem(STORAGE_KEY)).toBe("{damaged-original");
     await user.click(
       screen.getByRole("button", { name: "Download original data" }),
     );
     expect(await blobText(downloadedBlob!)).toBe("{damaged-original");
-    await user.click(
-      screen.getByRole("button", { name: "Start fresh" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Start fresh" }));
     await user.click(
       within(screen.getByRole("dialog")).getByRole("button", {
         name: "Start fresh",
@@ -404,11 +569,9 @@ describe("meal planner integration", () => {
     expect(
       screen.getByText(/Your latest changes could not be saved/),
     ).toBeTruthy();
-    expect(screen.getByText("Changes kept in this tab")).toBeTruthy();
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
-    await user.click(
-      screen.getByRole("button", { name: "Download backup" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Download backup" }));
     expect(JSON.parse(await blobText(downloadedBlob!)).meals[0].name).toBe(
       "Soup for tonight",
     );
@@ -428,7 +591,7 @@ describe("meal planner integration", () => {
     expect(
       screen.getByRole("button", { name: "Edit A simple sandwich" }),
     ).toBeTruthy();
-    expect(screen.getByText("Changes kept in this tab")).toBeTruthy();
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
   });
 
   it("preserves the current in-memory plan if another tab writes corrupt storage", async () => {
@@ -449,9 +612,7 @@ describe("meal planner integration", () => {
       screen.getByRole("button", { name: "Edit Keep this dinner" }),
     ).toBeTruthy();
     expect(screen.getByText(/Your saved meals could not be read/)).toBeTruthy();
-    await user.click(
-      screen.getByRole("button", { name: "Add meal" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add meal" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(localStorage.getItem(STORAGE_KEY)).toBe("{corrupt-other-tab");
   });
@@ -460,6 +621,7 @@ describe("meal planner integration", () => {
     const user = userEvent.setup();
     render(<App />);
     await addMeal(user, "Original lunch", "Lunch");
+    await openOptions(user, "Original lunch");
     await user.click(
       screen.getByRole("button", { name: "Edit Original lunch details" }),
     );
@@ -503,9 +665,7 @@ describe("meal planner integration", () => {
         (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
       ).toBe("2027-01-01"),
     );
-    expect(
-      screen.getByRole("heading", { name: "On the menu today." }),
-    ).toBeTruthy();
+    expect(screen.getByText("A little plan for today.")).toBeTruthy();
     expect(addDays(todayKey(), 7)).toBe("2027-01-08");
   });
 });

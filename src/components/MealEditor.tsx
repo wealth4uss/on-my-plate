@@ -24,6 +24,7 @@ export interface EditorState {
   date: string;
   category: Category;
   copy?: boolean;
+  move?: boolean;
 }
 
 export function MealEditor({
@@ -66,16 +67,20 @@ export function MealEditor({
   return (
     <Modal
       title={
-        editor.copy
-          ? "A good meal, again."
-          : editing
-            ? "A little change of plan."
-            : "What sounds good?"
+        editor.move
+          ? "Move your meal."
+          : editor.copy
+            ? "A good meal, again."
+            : editing
+              ? "A little change of plan."
+              : "What sounds good?"
       }
       subtitle={
-        editor.copy
-          ? "Keep the original and make a little room for it on another day."
-          : "Something you love. Something easy. Make it yours."
+        editor.move
+          ? "Move your meal."
+          : editor.copy
+            ? "Keep the original and make a little room for it on another day."
+            : "Something you love. Something easy. Make it yours."
       }
       onClose={onClose}
     >
@@ -88,9 +93,10 @@ export function MealEditor({
         </label>
         <input
           id="meal-name"
-          autoFocus
-          data-autofocus
-          required
+          autoFocus={!editor.move}
+          data-autofocus={!editor.move || undefined}
+          aria-invalid={!!error && !name.trim()}
+          aria-describedby={error ? "meal-error" : undefined}
           maxLength={200}
           value={name}
           onChange={(event) => setName(event.target.value)}
@@ -105,6 +111,7 @@ export function MealEditor({
         </label>
         <input
           id="meal-date"
+          data-autofocus={editor.move || undefined}
           type="date"
           min="0001-01-01"
           max="9999-12-31"
@@ -114,7 +121,7 @@ export function MealEditor({
         />
         <fieldset>
           <legend>
-            Make it a{" "}
+            Category{" "}
             <span className="required-dot" aria-hidden="true">
               *
             </span>
@@ -157,7 +164,7 @@ export function MealEditor({
           rows={3}
         />
         {error && (
-          <p className="form-error" role="alert">
+          <p id="meal-error" className="form-error" role="alert">
             {error}
           </p>
         )}

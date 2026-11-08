@@ -1,96 +1,132 @@
-import { Copy, Pencil, Repeat2, Trash2, Plus } from "lucide-react";
+import {
+  ArrowRightLeft,
+  Copy,
+  MoreHorizontal,
+  Pencil,
+  Repeat2,
+  Trash2,
+  Plus,
+} from "lucide-react";
 import type { Category, Meal } from "../lib/meals";
+import type { MealActions } from "../lib/ui";
 import { categoryIcons, categoryLabels } from "./MealEditor";
 
-interface Actions {
-  onEdit: (meal: Meal) => void;
-  onDelete: (meal: Meal) => void;
-  onCopy: (meal: Meal) => void;
-  onRepeat: (meal: Meal) => void;
-}
 export function MealItem({
   meal,
-  onEdit,
-  onDelete,
-  onCopy,
-  onRepeat,
   compact = false,
-}: Actions & { meal: Meal; compact?: boolean }) {
+  ...actions
+}: MealActions & { meal: Meal; compact?: boolean }) {
+  const options = [
+    {
+      label: "Edit meal",
+      accessible: `Edit ${meal.name} details`,
+      Icon: Pencil,
+      run: actions.onEdit,
+    },
+    {
+      label: "Move to another date",
+      accessible: `Move ${meal.name}`,
+      Icon: ArrowRightLeft,
+      run: actions.onMove,
+    },
+    {
+      label: "Copy to another day",
+      accessible: `Copy ${meal.name} to another day`,
+      Icon: Copy,
+      run: actions.onCopy,
+    },
+    {
+      label: "Repeat on dates",
+      accessible: `Repeat ${meal.name}`,
+      Icon: Repeat2,
+      run: actions.onRepeat,
+    },
+    {
+      label: "Delete meal",
+      accessible: `Delete ${meal.name}`,
+      Icon: Trash2,
+      run: actions.onDelete,
+    },
+  ];
   return (
     <article className={`meal-item ${compact ? "compact" : ""}`}>
       <button
         className="meal-content"
-        onClick={() => onEdit(meal)}
+        onClick={() => actions.onEdit(meal)}
         aria-label={`Edit ${meal.name}`}
       >
         {compact && (
           <span
             className={`meal-category-dot ${meal.category}`}
-            aria-label={categoryLabels[meal.category]}
+            aria-hidden="true"
           />
         )}
         <span>
           <span className="meal-name">{meal.name}</span>
+          {compact && (
+            <span className="compact-category">
+              {categoryLabels[meal.category]}
+            </span>
+          )}
           {meal.note && <span className="meal-note">{meal.note}</span>}
         </span>
       </button>
-      <div className="meal-actions">
-        <button
+      <details
+        className="meal-menu"
+        name="meal-options"
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+            event.currentTarget.open = false;
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }
+        }}
+      >
+        <summary
           className="icon-button"
-          title="Edit meal"
-          aria-label={`Edit ${meal.name} details`}
-          onClick={() => onEdit(meal)}
+          aria-label={`Options for ${meal.name}`}
+          title="Meal options"
         >
-          <Pencil size={15} />
-        </button>
-        <button
-          className="icon-button"
-          title="Copy to another day"
-          aria-label={`Copy ${meal.name} to another day`}
-          onClick={() => onCopy(meal)}
-        >
-          <Copy size={15} />
-        </button>
-        <button
-          className="icon-button"
-          title="Repeat next week"
-          aria-label={`Repeat ${meal.name} next week`}
-          onClick={() => onRepeat(meal)}
-        >
-          <Repeat2 size={16} />
-        </button>
-        <button
-          className="icon-button delete-button"
-          title="Delete meal"
-          aria-label={`Delete ${meal.name}`}
-          onClick={() => onDelete(meal)}
-        >
-          <Trash2 size={15} />
-        </button>
-      </div>
+          <MoreHorizontal size={19} />
+        </summary>
+        <div className="meal-menu-options">
+          {options.map(({ label, accessible, Icon, run }) => (
+            <button
+              key={label}
+              className={label === "Delete meal" ? "delete-button" : ""}
+              aria-label={accessible}
+              onClick={(event) => {
+                const disclosure = event.currentTarget.closest("details")!;
+                disclosure.open = false;
+                disclosure.querySelector("summary")?.focus();
+                run(meal);
+              }}
+            >
+              <Icon size={15} />
+              {label}
+            </button>
+          ))}
+        </div>
+      </details>
     </article>
   );
 }
 
-const emptyText: Record<Category, [string, string]> = {
-  breakfast: [
-    "A good day starts here.",
-    "An old favourite or a slow morning treat.",
-  ],
-  lunch: ["A little midday pause.", "Something to look forward to."],
-  dinner: [
-    "End the day deliciously.",
-    "Make a little room for a lovely evening.",
-  ],
-  snack: ["For the in-between.", "Little bites, whenever you fancy."],
+const descriptions: Record<Category, string> = {
+  breakfast: "Start the day with something you love.",
+  lunch: "A little something for your midday pause.",
+  dinner: "Something good to come home to.",
+  snack: "For whenever a little hunger finds you.",
 };
-
 export function MealCard({
   category,
   meals,
   onAdd,
   ...actions
-}: Actions & {
+}: MealActions & {
   category: Category;
   meals: Meal[];
   onAdd: (category: Category) => void;
@@ -102,19 +138,11 @@ export function MealCard({
       aria-label={categoryLabels[category]}
     >
       <div className="meal-card-heading">
-        <span className="category-symbol">
-          <Icon size={22} strokeWidth={1.6} />
+        <span className={`category-icon ${category}`}>
+          <Icon size={19} strokeWidth={1.7} />
         </span>
-        <h3>{categoryLabels[category]}</h3>
-        <span className="category-caption">
-          {category === "breakfast"
-            ? "RISE & SHINE"
-            : category === "lunch"
-              ? "A MIDDAY MOMENT"
-              : category === "dinner"
-                ? "SLOW THINGS DOWN"
-                : "LITTLE JOYS"}
-        </span>
+        <h3>{category === "snack" ? "Snacks" : categoryLabels[category]}</h3>
+        <span className="count-badge">{meals.length}</span>
       </div>
       {meals.length ? (
         <div className="meal-list">
@@ -124,12 +152,13 @@ export function MealCard({
         </div>
       ) : (
         <div className="card-empty">
-          <h4>{emptyText[category][0]}</h4>
-          <p>{emptyText[category][1]}</p>
+          <h4>Nothing planned yet.</h4>
+          <p>{descriptions[category]}</p>
         </div>
       )}
       <button className="add-category" onClick={() => onAdd(category)}>
-        <Plus size={16} /> Add {category === "snack" ? "a snack" : category}
+        <Plus size={15} />
+        Add {category === "snack" ? "a snack" : category}
       </button>
     </section>
   );

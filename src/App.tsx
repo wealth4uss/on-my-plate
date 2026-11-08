@@ -1,109 +1,151 @@
 import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, MouseEvent } from "react";
 import {
   ArrowDownToLine,
-  ArrowUpFromLine,
-  ArrowUpRight,
+  ArrowRight,
   CalendarDays,
-  Calendar,
-  Check,
-  ChevronLeft,
   ChevronRight,
-  CircleCheck,
   CircleAlert,
-  HardDrive,
+  CircleCheck,
+  Coffee,
+  Cookie,
+  LayoutGrid,
   Leaf,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
+  Settings as SettingsIcon,
   ShieldCheck,
   Sun,
   Utensils,
   X,
 } from "lucide-react";
-import {
-  addDays,
-  addMonths,
-  formatDate,
-  monthDays,
-  todayKey,
-  weekDates,
-} from "./lib/dates";
-import {
-  CATEGORIES,
-  STORAGE_KEY,
-  createBackup,
-  loadMeals,
-  parseBackup,
-  saveMeals,
-} from "./lib/meals";
+import { formatDate, todayKey } from "./lib/dates";
+import { createBackup, parseBackup } from "./lib/meals";
 import type { Category, Meal } from "./lib/meals";
-import { MealEditor } from "./components/MealEditor";
+import type { MealActions, Path, ToastMessage } from "./lib/ui";
+import {
+  MealEditor,
+  categoryIcons,
+  categoryLabels,
+} from "./components/MealEditor";
 import type { EditorState } from "./components/MealEditor";
-import { MealCard, MealItem } from "./components/MealCard";
 import { Modal } from "./components/Modal";
+import { RepeatMeal } from "./components/RepeatMeal";
+import { Overview } from "./pages/Overview";
+import { CategoryPage } from "./pages/CategoryPage";
+import { Planner } from "./pages/Planner";
+import { Settings } from "./pages/Settings";
+import { useTheme } from "./hooks/useTheme";
+import { useMeals } from "./hooks/useMeals";
+import { useRoute } from "./hooks/useRoute";
+import { useDeviceToday } from "./hooks/useDeviceToday";
 
-type View = "day" | "week" | "month";
-interface Toast {
-  message: string;
-  error?: boolean;
-  action?: { label: string; run: () => void };
-}
 interface Confirmation {
   title: string;
   description: string;
   label: string;
   action: () => void;
 }
-
-function download(text: string, name: string) {
+const categoryPaths: Record<Category, Path> = {
+  breakfast: "/breakfast",
+  lunch: "/lunch",
+  dinner: "/dinner",
+  snack: "/snacks",
+};
+const navigation = [
+  { path: "/" as Path, label: "Overview", Icon: LayoutGrid },
+  { path: "/planner" as Path, label: "Planner", Icon: CalendarDays },
+  { path: "/breakfast" as Path, label: "Breakfast", Icon: Coffee },
+  { path: "/lunch" as Path, label: "Lunch", Icon: Sun },
+  { path: "/dinner" as Path, label: "Dinner", Icon: Moon },
+  { path: "/snacks" as Path, label: "Snacks", Icon: Cookie },
+];
+const descriptions: Record<Category, string> = {
+  breakfast: "Good mornings start with something you love.",
+  lunch: "A little pause. Something good on your plate.",
+  dinner: "Make a little room for a lovely evening.",
+  snack: "Little bites for the in-between.",
+};
+function download(content: string, name: string) {
   const url = URL.createObjectURL(
-    new Blob([text], { type: "application/json" }),
+    new Blob([content], { type: "application/json" }),
   );
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function App() {
-  const [initial] = useState(loadMeals);
-  const [meals, setMeals] = useState(initial.meals);
-  const mealsRef = useRef(meals);
-  const [storageError, setStorageError] = useState(initial.error);
-  const [rawCorrupt, setRawCorrupt] = useState(initial.rawCorrupt);
-  const unsaved = useRef(false);
-  const [today, setToday] = useState(todayKey);
-  const todayRef = useRef(today);
-  const [date, setDate] = useState(todayKey);
-  const [view, setView] = useState<View>("day");
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const { meals, mealsRef, storageError, rawCorrupt, persist } =
+    useMeals(setToast);
+  const today = useDeviceToday();
+  const route = useRoute(today);
+  const theme = useTheme();
   const [editor, setEditor] = useState<EditorState | null>(null);
-  const [toast, setToast] = useState<Toast | null>(null);
-  const [backupOpen, setBackupOpen] = useState(false);
+  const [repeating, setRepeating] = useState<Meal | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [mobileMeals, setMobileMeals] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const previousPath = useRef(route.path);
+  const category = (Object.keys(categoryPaths) as Category[]).find(
+    (key) => categoryPaths[key] === route.path,
+  );
+  const pageTitle =
+    route.path === "/"
+      ? "Overview"
+      : route.path === "/planner"
+        ? "Planner"
+        : route.path === "/settings"
+          ? "Settings"
+          : category
+            ? category === "snack"
+              ? "Snacks"
+              : categoryLabels[category]
+            : "Page not found";
+  const hour = new Date().getHours();
+  const heading =
+    route.path === "/"
+      ? `Good ${hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"}.`
+      : pageTitle;
+  const subtitle =
+    route.path === "/"
+      ? "What’s on your plate today?"
+      : route.path === "/planner"
+        ? "Your days, your meals. A little planning goes a long way."
+        : route.path === "/settings"
+          ? "A few small things to make this space yours."
+          : category
+            ? descriptions[category]
+            : "Let’s get you back to your plate.";
+  const PageIcon =
+    route.path === "/"
+      ? Leaf
+      : route.path === "/planner"
+        ? CalendarDays
+        : route.path === "/settings"
+          ? SettingsIcon
+          : category
+            ? categoryIcons[category]
+            : Utensils;
 
   useEffect(() => {
-    function tick() {
-      const next = todayKey();
-      const previous = todayRef.current;
-      if (previous !== next) {
-        todayRef.current = next;
-        setToday(next);
-        setDate((selected) => (selected === previous ? next : selected));
-      }
+    document.title = `${pageTitle} — On My Plate`;
+    if (previousPath.current !== route.path) {
+      mainRef.current?.focus({ preventScroll: true });
+      window.scrollTo?.({ top: 0, behavior: "instant" });
+      previousPath.current = route.path;
     }
-    const interval = setInterval(tick, 30_000);
-    window.addEventListener("focus", tick);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener("focus", tick);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, []);
-
+  }, [route.path, pageTitle]);
   useEffect(() => {
     if (!toast || toast.error) return;
     const timeout = setTimeout(
@@ -113,60 +155,26 @@ export default function App() {
     return () => clearTimeout(timeout);
   }, [toast]);
 
-  useEffect(() => {
-    function sync(event: StorageEvent) {
-      if (event.key !== STORAGE_KEY && event.key !== null) return;
-      if (unsaved.current) {
-        setStorageError(
-          "Your plan changed in another tab. Your unsaved meals are still here. Download a backup before reloading.",
-        );
-        return;
-      }
-      const next = loadMeals();
-      setStorageError(next.error);
-      setRawCorrupt(next.rawCorrupt);
-      if (next.error) {
-        unsaved.current = true;
-        return;
-      }
-      mealsRef.current = next.meals;
-      setMeals(next.meals);
-    }
-    window.addEventListener("storage", sync);
-    return () => window.removeEventListener("storage", sync);
-  }, []);
-
-  function persist(
-    next: Meal[],
-    message: string,
-    action?: Toast["action"],
-    recover = false,
-  ) {
-    if (rawCorrupt !== undefined && !recover) {
-      setToast({
-        message:
-          "Your original saved data is protected. Restore a backup or start fresh using the notice above.",
-        error: true,
-      });
-      return false;
-    }
-    const result = saveMeals(next);
-    mealsRef.current = next;
-    setMeals(next);
-    setStorageError(result.error);
-    unsaved.current = !!result.error;
-    if (recover) setRawCorrupt(undefined);
-    setToast({
-      message: result.error
-        ? "Plan updated in this tab. Browser saving is unavailable."
-        : message,
-      error: !!result.error,
-      action,
-    });
-    return true;
+  function navigate(path: Path, date?: string) {
+    route.navigate(path, date, date ? "day" : undefined);
+    setMobileMeals(false);
   }
-
-  function addMeal(category: Category = "breakfast", target = date) {
+  function follow(event: MouseEvent<HTMLAnchorElement>, path: Path) {
+    if (
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    navigate(path);
+  }
+  function addMeal(
+    chosen: Category = category ?? "breakfast",
+    date = route.path === "/planner" ? route.date : today,
+  ) {
     if (rawCorrupt !== undefined) {
       setToast({
         message:
@@ -175,94 +183,62 @@ export default function App() {
       });
       return;
     }
-    setEditor({ date: target, category });
+    setEditor({ date, category: chosen });
   }
-
-  const actions = {
-    onEdit: (meal: Meal) =>
+  const actions: MealActions = {
+    onEdit: (meal) =>
       setEditor({ meal, date: meal.date, category: meal.category }),
-    onDelete: (meal: Meal) => {
+    onMove: (meal) =>
+      setEditor({ meal, date: meal.date, category: meal.category, move: true }),
+    onCopy: (meal) =>
+      setEditor({ meal, date: meal.date, category: meal.category, copy: true }),
+    onRepeat: (meal) => setRepeating(meal),
+    onDelete: (meal) => {
       persist(
         mealsRef.current.filter((item) => item.id !== meal.id),
-        "Meal removed. A little change of plan.",
+        "Meal removed.",
         {
           label: "Undo",
           run: () => {
             if (!mealsRef.current.some((item) => item.id === meal.id))
-              persist(
-                [...mealsRef.current, meal],
-                "Meal put back on your plate.",
-              );
+              persist([...mealsRef.current, meal], "Meal restored.");
           },
         },
       );
     },
-    onCopy: (meal: Meal) =>
-      setEditor({ meal, date: meal.date, category: meal.category, copy: true }),
-    onRepeat: (meal: Meal) => {
-      try {
-        const repeated = {
-          ...meal,
-          id: crypto.randomUUID(),
-          date: addDays(meal.date, 7),
-        };
-        persist(
-          [...mealsRef.current, repeated],
-          `Meal repeated for ${formatDate(repeated.date, { month: "short", day: "numeric" })}.`,
-          {
-            label: "View",
-            run: () => {
-              setDate(repeated.date);
-              setView("day");
-              setToast(null);
-            },
-          },
-        );
-      } catch {
-        setToast({
-          message:
-            "That date is outside the supported calendar. Choose an earlier date.",
-          error: true,
-        });
-      }
-    },
   };
-
-  function move(direction: number) {
+  function exportBackup() {
     try {
-      setDate(
-        view === "month"
-          ? addMonths(date, direction)
-          : addDays(date, direction * (view === "week" ? 7 : 1)),
+      download(
+        createBackup(mealsRef.current),
+        `on-my-plate-${todayKey()}.json`,
       );
+      setToast({ message: "Backup downloaded. Your meals, safely kept." });
     } catch {
       setToast({
-        message: "You have reached the edge of the calendar.",
+        message: "The backup could not be downloaded. Please try again.",
         error: true,
       });
     }
   }
-
   async function restore(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    setImporting(true);
     try {
       if (file.size > 10 * 1024 * 1024)
-        throw new Error(
-          "This backup is too large. Please choose a file smaller than 10 MB.",
-        );
+        throw new Error("Please choose a backup smaller than 10 MB.");
       const imported = parseBackup(await file.text());
-      setBackupOpen(false);
       setConfirmation({
-        title: "Bring your plan back.",
-        description: `Restore ${imported.length} ${imported.length === 1 ? "meal" : "meals"} from “${file.name}”? This will replace the ${mealsRef.current.length} meals currently in your plan. Download a backup first if you want to keep them.`,
+        title: "Restore your meal plan?",
+        description: `Import ${imported.length} ${imported.length === 1 ? "meal" : "meals"} from “${file.name}”? This will replace the ${mealsRef.current.length} meals in your current plan. Export a backup first if you want to keep them.`,
         label: "Restore this backup",
         action: () => {
           const previous = mealsRef.current;
           persist(
             imported,
-            `${imported.length} ${imported.length === 1 ? "meal" : "meals"} restored. Welcome back.`,
+            `${imported.length} ${imported.length === 1 ? "meal" : "meals"} restored.`,
             {
               label: "Undo",
               run: () => persist(previous, "Previous plan restored."),
@@ -272,7 +248,6 @@ export default function App() {
         },
       });
     } catch (error) {
-      setBackupOpen(false);
       setToast({
         message:
           error instanceof Error
@@ -280,554 +255,330 @@ export default function App() {
             : "This backup could not be read. Your plan has not changed.",
         error: true,
       });
+    } finally {
+      setImporting(false);
     }
   }
-
-  function exportBackup() {
-    try {
-      download(
-        createBackup(mealsRef.current),
-        `on-my-plate-${todayKey()}.json`,
-      );
-      setBackupOpen(false);
-      setToast({ message: "Your backup is ready. Keep it somewhere safe." });
-    } catch {
-      setToast({
-        message: "The backup could not be downloaded. Please try again.",
-        error: true,
-      });
-    }
+  function navLink(path: Path, label: string, Icon: typeof Sun) {
+    return (
+      <a
+        key={path}
+        href={path}
+        className={`nav-link ${route.path === path ? "active" : ""}`}
+        aria-label={label}
+        aria-current={route.path === path ? "page" : undefined}
+        title={collapsed ? label : undefined}
+        onClick={(event) => follow(event, path)}
+      >
+        <Icon size={18} strokeWidth={1.65} />
+        <span>{label}</span>
+        {route.path === path && <i className="nav-active-dot" />}
+      </a>
+    );
   }
-
-  const days = weekDates(date);
-  const thisWeek = weekDates(today);
-  const dayMeals = meals.filter((meal) => meal.date === date);
-  const weekMealCount = meals.filter((meal) =>
-    thisWeek.includes(meal.date),
-  ).length;
-  const periodCount =
-    view === "day"
-      ? dayMeals.length
-      : meals.filter((meal) =>
-          view === "week"
-            ? days.includes(meal.date)
-            : meal.date.slice(0, 7) === date.slice(0, 7),
-        ).length;
-  const dateTitle =
-    view === "month"
-      ? formatDate(date, { month: "long", year: "numeric" })
-      : view === "week"
-        ? `${formatDate(days[0], { month: "short", day: "numeric" })} – ${formatDate(days[days.length - 1], { month: "short", day: "numeric", year: "numeric" })}`
-        : formatDate(date, {
-            weekday: "long",
-            month: "long",
-            day: "numeric",
-            year: "numeric",
-          });
 
   return (
-    <div className="app-shell">
-      <a href="#planner" className="skip-link">
-        Skip to meal planner
+    <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
+      <a href="#main-content" className="skip-link">
+        Skip to content
       </a>
-      <header className="site-header">
-        <a className="brand" href="./" aria-label="On My Plate home">
+      <aside className="sidebar" aria-label="Sidebar">
+        <a
+          href="/"
+          className="brand"
+          aria-label="On My Plate home"
+          onClick={(event) => follow(event, "/")}
+        >
           <span className="brand-mark">
-            <Utensils size={18} strokeWidth={1.5} />
-            <span className="plate-rings" />
+            <Utensils size={18} />
           </span>
           <span>
-            on my plate<span className="brand-period">.</span>
+            On My Plate<span className="brand-period">.</span>
           </span>
         </a>
-        <div className="header-right">
-          <span className="header-motto">A plan, at your pace.</span>
-          <button
-            className="backup-trigger"
-            onClick={() => setBackupOpen(true)}
-          >
-            <HardDrive size={17} />
-            <span>Back up & restore</span>
-          </button>
+        <button
+          className="sidebar-collapse icon-button"
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          onClick={() => setCollapsed(!collapsed)}
+        >
+          {collapsed ? (
+            <PanelLeftOpen size={17} />
+          ) : (
+            <PanelLeftClose size={17} />
+          )}
+        </button>
+        <div className="workspace-label">
+          <span className="workspace-symbol">P</span>
+          <span>
+            My personal space<small>Just for you</small>
+          </span>
         </div>
-      </header>
-      <main>
-        <section className="hero" aria-labelledby="hero-title">
-          <div>
-            <p className="eyebrow">
-              <span className="tiny-line" />
-              YOUR EVERYDAY MEAL PLANNER
-            </p>
-            <h1 id="hero-title">
-              A little less wondering
-              <br />
-              <em>what to eat.</em>
-            </h1>
-            <p className="hero-description">
-              A few meals in mind. A little more room in your day.
-            </p>
+        <nav aria-label="Main navigation">
+          <span className="nav-section-label">YOUR SPACE</span>
+          {navigation
+            .slice(0, 2)
+            .map(({ path, label, Icon }) => navLink(path, label, Icon))}
+          <span className="nav-section-label meals-nav-label">MY MEALS</span>
+          {navigation
+            .slice(2)
+            .map(({ path, label, Icon }) => navLink(path, label, Icon))}
+        </nav>
+        <div className="sidebar-bottom">
+          {navLink("/settings", "Settings", SettingsIcon)}
+          <div className="sidebar-note">
+            <ShieldCheck size={15} />
+            <span>
+              Simple. Personal. Yours.<small>Saved on this device.</small>
+            </span>
           </div>
-          <aside
-            className="week-glance"
-            aria-label="This week's planning summary"
+          <div className="sidebar-signoff">
+            <span className="mini-plate" />
+            <span>A little less wondering.</span>
+          </div>
+        </div>
+      </aside>
+      <div className="main-layout">
+        <header className="app-topbar">
+          <div className="breadcrumb">
+            <span className="desktop-breadcrumb">
+              My personal space <ChevronRight size={13} />
+            </span>
+            <PageIcon size={15} />
+            <span>{pageTitle}</span>
+          </div>
+          <a
+            className="mobile-brand"
+            href="/"
+            onClick={(event) => follow(event, "/")}
           >
-            <div className="glance-heading">
-              <Leaf size={17} strokeWidth={1.5} />
-              <span>A little look at your week</span>
-            </div>
-            <div className="glance-days">
-              {thisWeek.map((day) => (
-                <button
-                  key={day}
-                  className={
-                    day === today ? "glance-day is-today" : "glance-day"
-                  }
-                  aria-label={`View ${formatDate(day, { weekday: "long", month: "long", day: "numeric" })}`}
-                  onClick={() => {
-                    setDate(day);
-                    setView("day");
-                  }}
-                >
-                  <span>{formatDate(day, { weekday: "narrow" })}</span>
-                  <span
-                    className={
-                      meals.some((meal) => meal.date === day)
-                        ? "glance-dot planned"
-                        : "glance-dot"
-                    }
-                  >
-                    {meals.some((meal) => meal.date === day) && (
-                      <Check size={11} />
-                    )}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <p>
-              {weekMealCount ? (
-                <>
-                  <strong>
-                    {weekMealCount} {weekMealCount === 1 ? "meal" : "meals"}
-                  </strong>{" "}
-                  to look forward to this week.
-                </>
-              ) : (
-                <>
-                  An open week. <span>So many possibilities.</span>
-                </>
-              )}
-            </p>
-          </aside>
-        </section>
-
-        {storageError && (
-          <div className="storage-warning" role="alert">
-            <CircleAlert size={20} />
-            <div>
-              <strong>
-                {rawCorrupt !== undefined
-                  ? "Let’s take care of your saved plan."
-                  : "Your plan needs a backup."}
-              </strong>
-              <p>{storageError}</p>
-              <div className="warning-actions">
-                <button
-                  className="text-button"
-                  onClick={
-                    rawCorrupt !== undefined
-                      ? () => download(rawCorrupt, "on-my-plate-recovery.json")
-                      : exportBackup
-                  }
-                >
-                  {rawCorrupt !== undefined
-                    ? "Download original data"
-                    : "Download backup"}
-                </button>
-                {rawCorrupt !== undefined && (
-                  <>
-                    <button
-                      className="text-button"
-                      onClick={() => fileRef.current?.click()}
-                    >
-                      Restore a backup
-                    </button>
-                    <button
-                      className="text-button"
-                      onClick={() =>
-                        setConfirmation({
-                          title: "Start with a clean plate?",
-                          description:
-                            "This replaces the unreadable saved data with an empty plan. Download the original data first if you want to keep it for recovery.",
-                          label: "Start fresh",
-                          action: () =>
-                            persist(
-                              [],
-                              "A fresh start. Your plate is ready.",
-                              undefined,
-                              true,
-                            ),
-                        })
-                      }
-                    >
-                      Start fresh
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        <section id="planner" className="planner" aria-label="Meal planner">
-          <div className="planner-toolbar">
-            <div
-              className="view-tabs"
-              role="tablist"
-              aria-label="Planning view"
-            >
-              {(
-                [
-                  { id: "day", label: "Today", Icon: Sun },
-                  { id: "week", label: "This Week", Icon: CalendarDays },
-                  { id: "month", label: "This Month", Icon: Calendar },
-                ] as const
-              ).map(({ id, label, Icon }) => (
-                <button
-                  key={id}
-                  id={`tab-${id}`}
-                  role="tab"
-                  aria-selected={view === id}
-                  aria-controls="plan-panel"
-                  tabIndex={view === id ? 0 : -1}
-                  className={view === id ? "view-tab active" : "view-tab"}
-                  onClick={() => setView(id)}
-                  onKeyDown={(event) => {
-                    const ids: View[] = ["day", "week", "month"];
-                    const index = ids.indexOf(view);
-                    const next =
-                      event.key === "ArrowRight"
-                        ? ids[(index + 1) % 3]
-                        : event.key === "ArrowLeft"
-                          ? ids[(index + 2) % 3]
-                          : event.key === "Home"
-                            ? ids[0]
-                            : event.key === "End"
-                              ? ids[2]
-                              : null;
-                    if (next) {
-                      event.preventDefault();
-                      setView(next);
-                      document.getElementById(`tab-${next}`)?.focus();
-                    }
-                  }}
-                >
-                  <Icon size={17} strokeWidth={1.7} />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
+            <span className="brand-mark">
+              <Utensils size={16} />
+            </span>
+            On My Plate<span>.</span>
+          </a>
+          <div className="topbar-actions">
+            <span className="save-status">
+              <i className={storageError ? "unsaved-dot" : "saved-dot"} />
+              {storageError ? "Unsaved changes" : "All changes saved"}
+            </span>
             <button
-              className="button primary add-meal-button"
-              onClick={() => addMeal()}
+              className="icon-button theme-toggle"
+              aria-label={`Switch to ${theme.resolved === "light" ? "dark" : "light"} mode`}
+              title={`Switch to ${theme.resolved === "light" ? "dark" : "light"} mode`}
+              onClick={() =>
+                theme.setPreference(
+                  theme.resolved === "light" ? "dark" : "light",
+                )
+              }
             >
-              <Plus size={19} />
-              <span>Add meal</span>
+              {theme.resolved === "light" ? (
+                <Moon size={18} />
+              ) : (
+                <Sun size={18} />
+              )}
             </button>
           </div>
-          <div id="plan-panel" role="tabpanel" aria-labelledby={`tab-${view}`}>
-            <div className="date-toolbar">
+        </header>
+        <main
+          id="main-content"
+          ref={mainRef}
+          tabIndex={-1}
+          className="main-content"
+        >
+          <div className="page-header">
+            <div>
+              <div className={`page-symbol ${category ?? "neutral"}`}>
+                <PageIcon size={27} strokeWidth={1.55} />
+              </div>
+              {route.path === "/" && (
+                <p className="page-date">
+                  <time dateTime={today}>
+                    {formatDate(today, {
+                      weekday: "long",
+                      month: "long",
+                      day: "numeric",
+                      year: "numeric",
+                    })}
+                  </time>
+                </p>
+              )}
+              <h1>{heading}</h1>
+              <p className="page-subtitle">{subtitle}</p>
+            </div>
+            {route.known && route.path !== "/settings" && (
+              <button
+                className="button primary page-add"
+                onClick={() => addMeal()}
+              >
+                <Plus size={17} />
+                {category
+                  ? `Add ${category === "snack" ? "snack" : categoryLabels[category].toLowerCase()}`
+                  : "Add meal"}
+              </button>
+            )}
+          </div>
+          {storageError && (
+            <div className="storage-warning" role="alert">
+              <CircleAlert size={20} />
               <div>
-                <div className="period-heading">
-                  <h2>
-                    {view === "day"
-                      ? date === today
-                        ? "On the menu today"
-                        : "On the menu"
-                      : view === "week"
-                        ? "A week of good things"
-                        : "The month ahead"}
-                    <span className="heading-period">.</span>
-                  </h2>
-                  {date === today && view === "day" && (
-                    <span className="today-label">TODAY</span>
+                <strong>
+                  {rawCorrupt !== undefined
+                    ? "Let’s take care of your saved plan."
+                    : "Your plan needs a backup."}
+                </strong>
+                <p>{storageError}</p>
+                <div className="warning-actions">
+                  <button
+                    className="text-button"
+                    onClick={
+                      rawCorrupt !== undefined
+                        ? () =>
+                            download(rawCorrupt, "on-my-plate-recovery.json")
+                        : exportBackup
+                    }
+                  >
+                    <ArrowDownToLine size={14} />
+                    {rawCorrupt !== undefined
+                      ? "Download original data"
+                      : "Download backup"}
+                  </button>
+                  {rawCorrupt !== undefined && (
+                    <>
+                      <button
+                        className="text-button"
+                        onClick={() => fileRef.current?.click()}
+                      >
+                        Restore a backup
+                      </button>
+                      <button
+                        className="text-button"
+                        onClick={() =>
+                          setConfirmation({
+                            title: "Start with a clean plate?",
+                            description:
+                              "This replaces the unreadable saved data with an empty plan. Download the original data first if you want to keep it for recovery.",
+                            label: "Start fresh",
+                            action: () =>
+                              persist(
+                                [],
+                                "Your fresh plan is ready.",
+                                undefined,
+                                true,
+                              ),
+                          })
+                        }
+                      >
+                        Start fresh
+                      </button>
+                    </>
                   )}
                 </div>
-                <p className="period-date" aria-live="polite">
-                  {dateTitle}
+              </div>
+            </div>
+          )}
+          <div key={route.path} className="page-content">
+            {route.path === "/" ? (
+              <Overview
+                meals={meals}
+                today={today}
+                onAdd={addMeal}
+                onNavigate={navigate}
+              />
+            ) : route.path === "/planner" ? (
+              <Planner
+                meals={meals}
+                today={today}
+                date={route.date}
+                view={route.view}
+                onDate={(date, view) => route.navigate("/planner", date, view)}
+                onView={(view) => route.navigate("/planner", route.date, view)}
+                onAdd={addMeal}
+                actions={actions}
+                onError={(message) => setToast({ message, error: true })}
+              />
+            ) : category ? (
+              <CategoryPage
+                key={category}
+                category={category}
+                meals={meals}
+                today={today}
+                onAdd={addMeal}
+                actions={actions}
+              />
+            ) : route.path === "/settings" ? (
+              <Settings
+                theme={theme.preference}
+                onTheme={theme.setPreference}
+                themeError={theme.error}
+                mealsCount={meals.length}
+                onExport={exportBackup}
+                onImport={() => fileRef.current?.click()}
+                importing={importing}
+                storageError={storageError}
+              />
+            ) : (
+              <div className="panel not-found">
+                <Utensils size={32} />
+                <h2>This plate is empty.</h2>
+                <p>
+                  That page doesn’t exist, but your meals are right where you
+                  left them.
                 </p>
-              </div>
-              <div className="date-controls">
-                {date !== today && (
-                  <button
-                    className="today-button"
-                    onClick={() => setDate(today)}
-                  >
-                    Today
-                  </button>
-                )}
                 <button
-                  className="icon-button date-arrow"
-                  aria-label={`Previous ${view}`}
-                  onClick={() => move(-1)}
+                  className="button primary"
+                  onClick={() => navigate("/")}
                 >
-                  <ChevronLeft size={19} />
+                  Back to overview
+                  <ArrowRight size={16} />
                 </button>
-                <button
-                  className="icon-button date-arrow"
-                  aria-label={`Next ${view}`}
-                  onClick={() => move(1)}
-                >
-                  <ChevronRight size={19} />
-                </button>
-                <label className="date-picker-button" title="Jump to a date">
-                  <CalendarDays size={17} />
-                  <span className="sr-only">Jump to date</span>
-                  <input
-                    aria-label="Jump to date"
-                    type="date"
-                    min="0001-01-01"
-                    max="9999-12-31"
-                    value={date}
-                    onChange={(event) => {
-                      if (
-                        /^\d{4}-\d{2}-\d{2}$/.test(event.target.value) &&
-                        event.target.value >= "0001-01-01" &&
-                        event.target.value <= "9999-12-31"
-                      )
-                        setDate(event.target.value);
-                    }}
-                  />
-                </label>
-              </div>
-            </div>
-
-            {view === "day" && (
-              <>
-                <div className="day-rail">
-                  {days.map((day) => (
-                    <button
-                      key={day}
-                      className={`rail-day ${day === date ? "selected" : ""} ${day === today ? "current-day" : ""}`}
-                      onClick={() => setDate(day)}
-                      aria-label={formatDate(day, {
-                        weekday: "long",
-                        month: "long",
-                        day: "numeric",
-                      })}
-                      aria-pressed={day === date}
-                    >
-                      <span className="rail-weekday">
-                        {formatDate(day, { weekday: "short" })}
-                      </span>
-                      <span className="rail-number">
-                        {formatDate(day, { day: "numeric" })}
-                      </span>
-                      <span
-                        className={`rail-dot ${meals.some((meal) => meal.date === day) ? "has-meals" : ""}`}
-                      />
-                    </button>
-                  ))}
-                </div>
-                <div className="day-grid">
-                  {CATEGORIES.map((category) => (
-                    <MealCard
-                      key={category}
-                      category={category}
-                      meals={dayMeals.filter(
-                        (meal) => meal.category === category,
-                      )}
-                      onAdd={addMeal}
-                      {...actions}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-
-            {view === "week" && (
-              <div className="week-grid">
-                {days.map((day) => {
-                  const planned = meals.filter((meal) => meal.date === day);
-                  return (
-                    <section
-                      key={day}
-                      className={`week-day ${day === today ? "week-today" : ""}`}
-                    >
-                      <div className="week-day-heading">
-                        <button
-                          onClick={() => {
-                            setDate(day);
-                            setView("day");
-                          }}
-                          aria-label={`Open ${formatDate(day, { weekday: "long", month: "long", day: "numeric" })}`}
-                        >
-                          <span>{formatDate(day, { weekday: "short" })}</span>
-                          <strong>{formatDate(day, { day: "numeric" })}</strong>
-                          {day === today && (
-                            <span className="small-today">Today</span>
-                          )}
-                        </button>
-                        <button
-                          className="icon-button"
-                          aria-label={`Add meal for ${day}`}
-                          onClick={() => addMeal("breakfast", day)}
-                        >
-                          <Plus size={18} />
-                        </button>
-                      </div>
-                      <div className="week-meals">
-                        {planned.length ? (
-                          CATEGORIES.flatMap((category) =>
-                            planned
-                              .filter((meal) => meal.category === category)
-                              .map((meal) => (
-                                <MealItem
-                                  key={meal.id}
-                                  meal={meal}
-                                  compact
-                                  {...actions}
-                                />
-                              )),
-                          )
-                        ) : (
-                          <button
-                            className="week-empty"
-                            onClick={() => addMeal("breakfast", day)}
-                          >
-                            <span>
-                              A little room <br />
-                              for something good.
-                            </span>
-                            <Plus size={16} />
-                          </button>
-                        )}
-                      </div>
-                    </section>
-                  );
-                })}
               </div>
             )}
-
-            {view === "month" && (
-              <>
-                <div className="calendar">
-                  <div className="calendar-weekdays">
-                    {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(
-                      (day) => (
-                        <span key={day}>{day}</span>
-                      ),
-                    )}
-                  </div>
-                  <div className="calendar-grid">
-                    {monthDays(date).map((day, index) => {
-                      if (day === null)
-                        return (
-                          <span
-                            key={`blank-${index}`}
-                            className="calendar-day"
-                            aria-hidden="true"
-                          />
-                        );
-                      const planned = meals.filter((meal) => meal.date === day);
-                      return (
-                        <button
-                          key={day}
-                          className={`calendar-day ${day.slice(0, 7) !== date.slice(0, 7) ? "other-month" : ""} ${day === date ? "selected" : ""} ${day === today ? "calendar-today" : ""}`}
-                          aria-label={`${formatDate(day, { weekday: "long", month: "long", day: "numeric" })}, ${planned.length} meals`}
-                          aria-pressed={day === date}
-                          onClick={() => setDate(day)}
-                        >
-                          <span className="calendar-number">
-                            {Number(day.slice(-2))}
-                          </span>
-                          <span className="calendar-meal-names">
-                            {planned.slice(0, 2).map((meal) => (
-                              <span key={meal.id}>
-                                <i
-                                  className={`meal-category-dot ${meal.category}`}
-                                />
-                                {meal.name}
-                              </span>
-                            ))}
-                            {planned.length > 2 && (
-                              <span className="more-meals">
-                                +{planned.length - 2} more
-                              </span>
-                            )}
-                          </span>
-                          <span className="calendar-dots" aria-hidden="true">
-                            {planned.slice(0, 4).map((meal) => (
-                              <i
-                                key={meal.id}
-                                className={`meal-category-dot ${meal.category}`}
-                              />
-                            ))}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                <div className="selected-date-heading">
-                  <div>
-                    <p className="eyebrow">A CLOSER LOOK</p>
-                    <h3>
-                      {formatDate(date, {
-                        weekday: "long",
-                        month: "long",
-                        day: "numeric",
-                      })}
-                    </h3>
-                  </div>
-                  <button className="text-button" onClick={() => addMeal()}>
-                    Add meal <Plus size={16} />
-                  </button>
-                </div>
-                <div className="month-detail-grid">
-                  {CATEGORIES.map((category) => (
-                    <MealCard
-                      key={category}
-                      category={category}
-                      meals={dayMeals.filter(
-                        (meal) => meal.category === category,
-                      )}
-                      onAdd={addMeal}
-                      {...actions}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-            <div className="plan-meta">
-              <span>
-                <ShieldCheck size={15} />
-                {storageError
-                  ? "Changes kept in this tab"
-                  : "Just for you. Saved on this device."}
-              </span>
-              <span>
-                {periodCount} {periodCount === 1 ? "meal" : "meals"} planned
-              </span>
-            </div>
           </div>
-        </section>
-        <div className="closing-note">
-          <span className="note-line" />
-          <Leaf size={17} strokeWidth={1.4} />
-          <p>A little planning. A little more living.</p>
-          <span className="note-line" />
-        </div>
-      </main>
-      <footer>
-        <span>
-          on my plate<span className="brand-period">.</span>
-        </span>
-        <p>Simple plans. Good days.</p>
-        <button className="footer-backup" onClick={() => setBackupOpen(true)}>
-          Your meals, safely kept <ArrowUpRight size={14} />
+          <footer className="page-footer">
+            <span>
+              <Leaf size={13} />A little less wondering what to eat.
+            </span>
+            <button onClick={() => navigate("/settings")}>
+              <ShieldCheck size={13} />
+              Your data stays with you.
+            </button>
+          </footer>
+        </main>
+      </div>
+      <nav className="mobile-navigation" aria-label="Mobile navigation">
+        <a
+          href="/"
+          aria-current={route.path === "/" ? "page" : undefined}
+          onClick={(event) => follow(event, "/")}
+        >
+          <LayoutGrid size={20} />
+          <span>Overview</span>
+        </a>
+        <a
+          href="/planner"
+          aria-current={route.path === "/planner" ? "page" : undefined}
+          onClick={(event) => follow(event, "/planner")}
+        >
+          <CalendarDays size={20} />
+          <span>Planner</span>
+        </a>
+        <button
+          aria-expanded={mobileMeals}
+          aria-current={category ? "page" : undefined}
+          onClick={() => setMobileMeals(true)}
+        >
+          <Utensils size={20} />
+          <span>Meals</span>
         </button>
-      </footer>
-
+        <a
+          href="/settings"
+          aria-current={route.path === "/settings" ? "page" : undefined}
+          onClick={(event) => follow(event, "/settings")}
+        >
+          <SettingsIcon size={20} />
+          <span>Settings</span>
+        </a>
+      </nav>
       <input
         ref={fileRef}
         type="file"
@@ -854,52 +605,78 @@ export default function App() {
                 next,
                 isNew
                   ? editor.copy
-                    ? "A favourite, made again. Meal copied."
-                    : "A little less wondering. Meal added."
-                  : "Your change of plan is saved.",
+                    ? "Meal copied."
+                    : "Meal added to your plate."
+                  : editor.move
+                    ? "Meal moved."
+                    : "Your changes are saved.",
               )
             ) {
-              setDate(meal.date);
+              if (route.path === "/planner")
+                route.navigate("/planner", meal.date);
               setEditor(null);
-            }
+            } else
+              return "Your original data is protected. Resolve the saved-data notice before saving.";
           }}
         />
       )}
-      {backupOpen && (
+      {repeating && (
+        <RepeatMeal
+          meal={repeating}
+          onClose={() => setRepeating(null)}
+          onSave={(dates) => {
+            if (!mealsRef.current.some((item) => item.id === repeating.id))
+              return "This meal was removed in another tab. Close this dialog and choose another meal.";
+            const copies = dates.map((date) => ({
+              ...repeating,
+              id: crypto.randomUUID(),
+              date,
+            }));
+            if (
+              persist(
+                [...mealsRef.current, ...copies],
+                `Meal repeated on ${dates.length} ${dates.length === 1 ? "date" : "dates"}.`,
+                {
+                  label: "View",
+                  run: () => {
+                    route.navigate("/planner", dates[0], "day");
+                    setToast(null);
+                  },
+                },
+              )
+            ) {
+              setRepeating(null);
+            } else
+              return "Resolve the saved-data notice before repeating this meal.";
+          }}
+        />
+      )}
+      {mobileMeals && (
         <Modal
-          title="Your meals, safely kept."
-          subtitle="Your plan lives in this browser. Keep a copy for a fresh device or a fresh start."
-          onClose={() => setBackupOpen(false)}
+          title="What’s on your plate?"
+          subtitle="A little space for every kind of meal."
+          onClose={() => setMobileMeals(false)}
         >
-          <div className="backup-options">
-            <button onClick={exportBackup}>
-              <span className="backup-icon">
-                <ArrowDownToLine size={22} />
-              </span>
-              <span>
-                <strong>Download a backup</strong>
-                <small>
-                  A JSON copy of all {meals.length}{" "}
-                  {meals.length === 1 ? "meal" : "meals"} in your plan.
-                </small>
-              </span>
-              <ChevronRight size={18} />
-            </button>
-            <button onClick={() => fileRef.current?.click()}>
-              <span className="backup-icon peach-icon">
-                <ArrowUpFromLine size={22} />
-              </span>
-              <span>
-                <strong>Restore a backup</strong>
-                <small>Bring your meals back from a saved JSON file.</small>
-              </span>
-              <ChevronRight size={18} />
-            </button>
+          <div className="mobile-meal-links">
+            {(Object.keys(categoryPaths) as Category[]).map((key) => {
+              const Icon = categoryIcons[key];
+              return (
+                <a
+                  key={key}
+                  href={categoryPaths[key]}
+                  onClick={(event) => follow(event, categoryPaths[key])}
+                >
+                  <span className={`category-icon ${key}`}>
+                    <Icon size={21} />
+                  </span>
+                  <span>
+                    {key === "snack" ? "Snacks" : categoryLabels[key]}
+                  </span>
+                  <ChevronRight size={17} />
+                </a>
+              );
+            })}
           </div>
-          <p className="backup-privacy">
-            <ShieldCheck size={16} />
-            Private by nature. Your meals stay with you.
-          </p>
         </Modal>
       )}
       {confirmation && (
@@ -910,7 +687,7 @@ export default function App() {
         >
           <div className="form-actions confirm-actions">
             <button
-              className="text-button"
+              className="button secondary"
               onClick={() => setConfirmation(null)}
             >
               Keep current plan
@@ -932,7 +709,7 @@ export default function App() {
           className={`toast ${toast.error ? "toast-error" : ""}`}
           role={toast.error ? "alert" : "status"}
         >
-          <span className="toast-symbol">
+          <span>
             {toast.error ? (
               <CircleAlert size={19} />
             ) : (
