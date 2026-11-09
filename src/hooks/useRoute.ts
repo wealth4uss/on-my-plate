@@ -5,6 +5,7 @@ import type { Path, PlannerView } from "../lib/ui";
 const paths: string[] = [
   "/",
   "/planner",
+  "/meals",
   "/breakfast",
   "/lunch",
   "/dinner",
@@ -40,7 +41,7 @@ export function useRoute(today: string) {
     setRoute((current) => {
       if (current.date !== previous) return current;
       const next = { ...current, date: today };
-      if (current.path === "/planner") {
+      if (current.path === "/planner" || current.path === "/") {
         const url = new URL(window.location.href);
         url.searchParams.set("date", today);
         window.history.replaceState(null, "", url.pathname + url.search);
@@ -52,7 +53,7 @@ export function useRoute(today: string) {
   function navigate(path: Path, date?: string, view?: PlannerView) {
     const next = { path, date: date ?? route.date, view: view ?? route.view };
     const query = new URLSearchParams();
-    if (path === "/planner") {
+    if (path === "/planner" || path === "/") {
       query.set("date", next.date);
       if (next.view !== "day") query.set("view", next.view);
     }

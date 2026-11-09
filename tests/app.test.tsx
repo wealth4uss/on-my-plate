@@ -19,7 +19,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../src/App";
-import { addDays, todayKey } from "../src/lib/dates";
+import { addDays, formatDate, todayKey, weekDates } from "../src/lib/dates";
 import { createBackup, loadMeals, STORAGE_KEY } from "../src/lib/meals";
 import type { Meal } from "../src/lib/meals";
 
@@ -28,6 +28,16 @@ let clickedDownload = "";
 
 beforeAll(() => {
   vi.stubGlobal("scrollTo", () => {});
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    matches: false,
+    media,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value() {},
+  });
   // jsdom does not implement the browser's native dialog or download surfaces.
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
     configurable: true,
@@ -57,7 +67,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
-  window.history.replaceState(null, "", "/planner");
+  window.history.replaceState(null, "", "/planner?view=day");
   downloadedBlob = null;
   clickedDownload = "";
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
@@ -81,18 +91,14 @@ async function openOptions(
 }
 
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(
-    within(
-      screen.getByRole("navigation", { name: "Mobile navigation" }),
-    ).getByRole("link", { name: "Settings" }),
-  );
+  await user.click(screen.getByRole("button", { name: "Open settings" }));
 }
 
 async function openPlanner(user: ReturnType<typeof userEvent.setup>) {
   await user.click(
     within(
       screen.getByRole("navigation", { name: "Main navigation" }),
-    ).getByRole("link", { name: "Planner" }),
+    ).getByRole("link", { name: "Week" }),
   );
 }
 
@@ -116,7 +122,7 @@ async function addMeal(
       target: { value: date },
     });
   if (note) await user.type(dialog.getByLabelText(/A note to yourself/), note);
-  await user.click(dialog.getByRole("button", { name: "Add to my plate" }));
+  await user.click(dialog.getByRole("button", { name: "Save meal" }));
   expect(screen.queryByRole("dialog")).toBeNull();
 }
 
@@ -141,7 +147,7 @@ describe("meal planner integration", () => {
     const user = userEvent.setup();
     const app = render(<App />);
     expect(screen.getByText("0 meals planned")).toBeTruthy();
-    expect(screen.getAllByText("Nothing planned yet.")).toHaveLength(4);
+    expect(screen.getAllByText("Nothing planned yet")).toHaveLength(4);
 
     await addMeal(
       user,
@@ -168,7 +174,7 @@ describe("meal planner integration", () => {
     const dialog = within(screen.getByRole("dialog"));
     await user.clear(dialog.getByLabelText(/Meal name/));
     await user.type(dialog.getByLabelText(/Meal name/), "Avocado toast");
-    await user.click(dialog.getByRole("button", { name: "Save changes" }));
+    await user.click(dialog.getByRole("button", { name: "Save meal" }));
     expect(document.activeElement).toBe(
       screen.getByLabelText("Options for Avocado toast"),
     );
@@ -202,6 +208,9 @@ describe("meal planner integration", () => {
       screen.queryByRole("button", { name: "Edit Roasted vegetables" }),
     ).toBeNull();
     expect(storedMeals()).toEqual([]);
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Undo" }),
+    );
     await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(storedMeals()).toEqual([original]);
     expect(screen.getByText("Use the last carrots")).toBeTruthy();
@@ -221,7 +230,7 @@ describe("meal planner integration", () => {
     fireEvent.change(dialog.getByLabelText(/^Date/), {
       target: { value: "2027-01-10" },
     });
-    await user.click(dialog.getByRole("button", { name: "Copy meal" }));
+    await user.click(dialog.getByRole("button", { name: "Save meal" }));
     const copied = storedMeals().find((meal) => meal.date === "2027-01-10")!;
     expect(copied).toMatchObject({
       name: original.name,
@@ -231,9 +240,10 @@ describe("meal planner integration", () => {
     expect(copied.id).not.toBe(original.id);
     expect(storedMeals()).toContainEqual(original);
 
-    fireEvent.change(screen.getByLabelText("Jump to date"), {
-      target: { value: "2026-12-31" },
-    });
+    await user.click(screen.getByRole("button", { name: "Previous week" }));
+    await user.click(
+      screen.getByRole("button", { name: "Thursday, December 31, 2026" }),
+    );
     await openOptions(user, "Jollof rice");
     await user.click(
       screen.getByRole("button", { name: "Repeat Jollof rice" }),
@@ -253,7 +263,7 @@ describe("meal planner integration", () => {
     expect(new Set(storedMeals().map((meal) => meal.id)).size).toBe(3);
     await user.click(screen.getByRole("button", { name: "View" }));
     expect(
-      screen.getByRole("tab", { name: "Today" }).getAttribute("aria-selected"),
+      screen.getByRole("tab", { name: "Day" }).getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.getByText("1 meal planned")).toBeTruthy();
     expect(screen.getByLabelText("Jump to date").getAttribute("value")).toBe(
@@ -280,7 +290,7 @@ describe("meal planner integration", () => {
     fireEvent.change(dialog.getByLabelText(/^Date/), {
       target: { value: "2027-01-02" },
     });
-    await user.click(dialog.getByRole("button", { name: "Save changes" }));
+    await user.click(dialog.getByRole("button", { name: "Save meal" }));
     expect(storedMeals()).toEqual([{ ...original, date: "2027-01-02" }]);
     expect(
       (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
@@ -347,7 +357,7 @@ describe("meal planner integration", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("navigates day, Monday-first week, and month views across month and year boundaries", async () => {
+  it("navigates days and Monday-first weeks while preserving old month links across calendar boundaries", async () => {
     const user = userEvent.setup();
     render(<App />);
     fireEvent.change(screen.getByLabelText("Jump to date"), {
@@ -363,23 +373,23 @@ describe("meal planner integration", () => {
     ).toBe("2026-12-31");
 
     await user.click(screen.getByRole("tab", { name: "Week" }));
-    const weeklyAdds = screen.getAllByRole("button", { name: /^Add meal for/ });
-    expect(
-      weeklyAdds.map((button) => button.getAttribute("aria-label")),
-    ).toEqual([
-      "Add meal for 2026-12-28",
-      "Add meal for 2026-12-29",
-      "Add meal for 2026-12-30",
-      "Add meal for 2026-12-31",
-      "Add meal for 2027-01-01",
-      "Add meal for 2027-01-02",
-      "Add meal for 2027-01-03",
-    ]);
+    const regions = screen.getAllByRole("region");
+    expect(regions.map((region) => region.getAttribute("aria-label"))).toEqual(
+      weekDates("2026-12-31").map((date) =>
+        formatDate(date, {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+        }),
+      ),
+    );
     await user.click(screen.getByRole("button", { name: "Next week" }));
-    expect(
-      (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
-    ).toBe("2027-01-07");
-    await user.click(screen.getByRole("tab", { name: "Month" }));
+    expect(new URLSearchParams(location.search).get("date")).toBe("2027-01-07");
+    act(() => {
+      window.history.pushState(null, "", "/planner?date=2027-01-07&view=month");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
     await user.click(screen.getByRole("button", { name: "Previous month" }));
     expect(
       (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
@@ -448,7 +458,12 @@ describe("meal planner integration", () => {
     );
     expect(storedMeals()).toEqual([restored]);
     await openPlanner(user);
-    expect(screen.getByText("With bread")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Edit Tomato soup" }));
+    expect(
+      (screen.getByLabelText(/A note to yourself/) as HTMLTextAreaElement)
+        .value,
+    ).toBe("With bread");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(storedMeals()).toEqual([original]);
 
@@ -569,7 +584,13 @@ describe("meal planner integration", () => {
     expect(
       screen.getByText(/Your latest changes could not be saved/),
     ).toBeTruthy();
-    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(
+      screen
+        .getAllByRole("alert")
+        .some((alert) =>
+          alert.textContent?.includes("Your plan needs a backup."),
+        ),
+    ).toBe(true);
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Download backup" }));
     expect(JSON.parse(await blobText(downloadedBlob!)).meals[0].name).toBe(
@@ -591,7 +612,13 @@ describe("meal planner integration", () => {
     expect(
       screen.getByRole("button", { name: "Edit A simple sandwich" }),
     ).toBeTruthy();
-    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(
+      screen
+        .getAllByRole("alert")
+        .some((alert) =>
+          alert.textContent?.includes("Your plan needs a backup."),
+        ),
+    ).toBe(true);
   });
 
   it("preserves the current in-memory plan if another tab writes corrupt storage", async () => {
@@ -638,7 +665,7 @@ describe("meal planner integration", () => {
         }),
       );
     });
-    await user.click(dialog.getByRole("button", { name: "Save changes" }));
+    await user.click(dialog.getByRole("button", { name: "Save meal" }));
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect((dialog.getByLabelText(/Meal name/) as HTMLInputElement).value).toBe(
       "My updated lunch",

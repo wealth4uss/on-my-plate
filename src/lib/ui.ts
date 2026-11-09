@@ -3,6 +3,7 @@ import type { Meal } from "./meals";
 export type Path =
   | "/"
   | "/planner"
+  | "/meals"
   | "/breakfast"
   | "/lunch"
   | "/dinner"

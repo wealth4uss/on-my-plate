@@ -42,8 +42,22 @@ export function useTheme() {
     document.documentElement.dataset.theme = resolved;
     document.documentElement.style.colorScheme = resolved;
     document
+      .getElementById("app-manifest")
+      ?.setAttribute(
+        "href",
+        resolved === "dark"
+          ? "/manifest-dark.webmanifest"
+          : "/manifest.webmanifest",
+      );
+    document
+      .querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+      ?.setAttribute(
+        "content",
+        resolved === "dark" ? "black-translucent" : "default",
+      );
+    document
       .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-      ?.setAttribute("content", resolved === "dark" ? "#191919" : "#F7F7F5");
+      ?.setAttribute("content", resolved === "dark" ? "#000000" : "#F2F2F7");
   }, [resolved]);
 
   useEffect(() => {

@@ -17,7 +17,10 @@ import {
 import { CATEGORIES } from "../lib/meals";
 import type { Category, Meal } from "../lib/meals";
 import type { MealActions, PlannerView } from "../lib/ui";
-import { MealCard, MealItem } from "../components/MealCard";
+import { MealItem } from "../components/MealCard";
+import { DayMeals } from "../components/DayMeals";
+import { DateStrip } from "../components/DateStrip";
+import { useCompactLayout } from "../hooks/useCompactLayout";
 
 interface Props {
   meals: Meal[];
@@ -42,6 +45,7 @@ export function Planner({
   actions,
   onError,
 }: Props) {
+  const compact = useCompactLayout();
   const days = weekDates(date);
   const byDate = new Map<string, Meal[]>();
   for (const meal of meals)
@@ -83,7 +87,7 @@ export function Planner({
         <div className="view-tabs" role="tablist" aria-label="Planning view">
           {(
             [
-              { id: "day", label: "Today", Icon: Sun },
+              { id: "day", label: "Day", Icon: Sun },
               { id: "week", label: "Week", Icon: CalendarDays },
               { id: "month", label: "Month", Icon: Calendar },
             ] as const
@@ -178,43 +182,47 @@ export function Planner({
         </div>
         {view === "day" && (
           <>
-            <div className="day-rail">
-              {days.map((day) => (
-                <button
-                  key={day}
-                  className={`rail-day ${day === date ? "selected" : ""} ${day === today ? "current-day" : ""}`}
-                  aria-pressed={day === date}
-                  aria-label={formatDate(day, {
-                    weekday: "long",
-                    month: "long",
-                    day: "numeric",
-                  })}
-                  onClick={() => onDate(day)}
-                >
-                  <span className="rail-weekday">
-                    {formatDate(day, { weekday: "short" })}
-                  </span>
-                  <span className="rail-number">{Number(day.slice(-2))}</span>
-                  <i
-                    className={`rail-dot ${(byDate.get(day)?.length ?? 0) > 0 ? "has-meals" : ""}`}
-                  />
-                </button>
-              ))}
-            </div>
-            <div className="day-grid">
-              {CATEGORIES.map((category) => (
-                <MealCard
-                  key={category}
-                  category={category}
-                  meals={dayMeals.filter((meal) => meal.category === category)}
-                  onAdd={(category) => onAdd(category, date)}
-                  {...actions}
-                />
-              ))}
-            </div>
+            <DateStrip
+              date={date}
+              today={today}
+              meals={meals}
+              onDate={onDate}
+              onError={onError}
+            />
+            <DayMeals
+              meals={dayMeals}
+              onAdd={(category) => onAdd(category, date)}
+              actions={actions}
+            />
           </>
         )}
-        {view === "week" && (
+        {view === "week" && compact && (
+          <>
+            <DateStrip
+              date={date}
+              today={today}
+              meals={meals}
+              onDate={onDate}
+              onError={onError}
+            />
+            <div className="daily-heading">
+              <h2>
+                {formatDate(date, {
+                  weekday: "long",
+                  month: "short",
+                  day: "numeric",
+                })}
+              </h2>
+              <span>{dayMeals.length} meals</span>
+            </div>
+            <DayMeals
+              meals={dayMeals}
+              onAdd={(category) => onAdd(category, date)}
+              actions={actions}
+            />
+          </>
+        )}
+        {view === "week" && !compact && (
           <div className="week-grid">
             {days.map((day) => {
               const planned = byDate.get(day) ?? [];
@@ -347,17 +355,11 @@ export function Planner({
                 Add meal
               </button>
             </div>
-            <div className="day-grid">
-              {CATEGORIES.map((category) => (
-                <MealCard
-                  key={category}
-                  category={category}
-                  meals={dayMeals.filter((meal) => meal.category === category)}
-                  onAdd={(category) => onAdd(category, date)}
-                  {...actions}
-                />
-              ))}
-            </div>
+            <DayMeals
+              meals={dayMeals}
+              onAdd={(category) => onAdd(category, date)}
+              actions={actions}
+            />
           </>
         )}
       </div>

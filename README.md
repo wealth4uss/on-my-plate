@@ -1,56 +1,58 @@
 # On My Plate
 
-A little less wondering what to eat. A local-first personal meal planner built with React, TypeScript, Vite, Tailwind CSS, and Lucide icons.
+A little less wondering what to eat. An iPhone-first personal meal planner with a warm tomato accent, system typography, light/dark appearance, and Today / Week / My Foods navigation. Built with React, TypeScript, Vite, Tailwind CSS, and Lucide. No accounts, backend, external APIs, analytics, or AI integrations.
 
-## Run locally
+## Run and check
 
-Requires Node.js 22.12+ (Node 24 recommended).
+Requires Node.js 22.12+; the existing Vercel project uses Node 26.
 
 ```sh
 npm ci
 npm run dev
+npm run typecheck
+npm test
+npm run build
+npm run preview
 ```
 
-Open the local URL printed by Vite (normally http://localhost:5173).
+Development normally runs on http://localhost:5173. Use the production build and preview for service-worker/offline checks; development deliberately does not register a worker. Service workers require HTTPS or trusted loopback. A phone's HTTP LAN address is not an equivalent secure context.
 
-```sh
-npm test          # Date/storage unit tests and complete UI flow tests
-npm run typecheck # Strict TypeScript checks
-npm run build     # TypeScript checks and static production build
-npm run preview   # Serve the production build locally
-```
+## The daily experience
 
-## What it does
+- **Today** (`/`): current device date, previous/next day and date picker, breakfast/lunch/dinner, optional snacks, direct Add, edit, Swap, copy, move, repeat, delete and Undo. Existing meals are immediately visible.
+- **Week** (`/planner?view=week`): Monday–Sunday navigation, real meals grouped by day, simple swapping, and **Plan my week**. Planning fills only empty categories from selected favourites; existing meals stay intact. The resulting additions can be undone.
+- **My Foods** (`/meals`): searchable grouped food choices, Breakfast/Lunch/Dinner/Snacks, durable favourites, and custom foods. The curated food catalogue supplies options; no foods are preselected and no sample meals are inserted into a plan.
+- **Suggest for today** creates temporary proposals from selected favourites. **Keep** saves a proposal as a real meal. Saved meals are protected from regeneration. Swapping a saved meal preserves its ID, date, category, and personal note.
+- **Settings** (`/settings`, from the header): Light/Dark/System appearance, export/import backup, and app installation/offline status.
 
-- A compact Overview with today’s summary, the next planned meal, a weekly glance, and real planning counts.
-- Seven routes: `/`, `/planner`, `/breakfast`, `/lunch`, `/dinner`, `/snacks`, and `/settings`. The planner supports Today, Week, and Month views, plus shareable date/view URLs.
-- Dedicated category pages with today’s meals, grouped upcoming plans, and searchable ideas drawn from meals you have already added.
-- Breakfast, lunch, dinner, and snacks, with a name, date, and optional personal note.
-- Add, edit, move, copy to another date, repeat on selected calendar dates (including a next-week shortcut), delete, and undo the most recent deletion while its notification is visible.
-- Immediate localStorage persistence after each saved meal change, with cross-tab updates.
-- Validated, versioned JSON backup download and restore. Restoring explicitly replaces the current plan, with an Undo action.
-- Corruption recovery that keeps unreadable original data until an explicit recovery action; storage failures retain the working plan in memory and offer export.
-- Local device dates, midnight rollover, leap years, and month/year boundaries.
-- Responsive layouts, native accessible dialogs, keyboard tabs and focus restoration, and reduced-motion support.
-- A collapsible desktop sidebar and compact mobile navigation with a Meals category sheet.
-- Complete Light, Dark, and System appearance preferences. System is the default; a synchronous theme bootstrap prevents wrong-theme flashes.
+Dedicated `/breakfast`, `/lunch`, `/dinner`, and `/snacks` pages remain available through My Foods. Existing Day/Month planner deep links and the default `/planner` route remain compatible. New main navigation opens the Week view. All screens share one real plan; no monthly calendar is added to the primary navigation.
 
-The app starts empty. It contains no demo meals, network integrations, backend, authentication, analytics, or AI features. Fonts and icons are served locally or supplied by the device; no external requests are needed by the production app.
+Sheets provide visible dismissal and save actions, protect unsaved drafts, follow the visual viewport when the keyboard appears, and restore focus and page scrolling. Floating tabs respect device safe areas. Controls support keyboard navigation and reduced motion.
 
-## Data and backup
+## Storage and backups
 
-Meals are saved under `on-my-plate:meals:v1` for the current browser and origin. They do not sync across devices, ports, browser profiles, or private browsing sessions. Clearing browser data removes this plan. Download a JSON backup to move it or keep a durable copy.
+Existing meals retain the exact `on-my-plate:meals:v1` storage key, version, schema, and IDs. Theme preferences retain `on-my-plate:theme:v1`. Favourites and custom foods use the separate `on-my-plate:foods:v1` key. No automatic migration or clearing of existing meals occurs.
 
-The redesign preserves the existing meal storage key, version, schema, and meal IDs. No data migration or reset occurs. Theme preference uses the separate `on-my-plate:theme:v1` key. All routes read and update one shared plan. Settings contains **Export data** and **Import data**; importing shows a read state before the confirmation.
+Changes save locally after each confirmed action and valid changes synchronize across tabs. Browser profiles, origins, ports, devices, Safari, and installed iPhone apps do not automatically share this storage. Clearing site data can remove it; keep backups.
 
-Backups use `{ "version": 1, "exportedAt": "…", "meals": [...] }`. Restore validates the entire file before changing anything, accepts version 1 envelopes or raw meal arrays, and rejects duplicate IDs, invalid dates, and unsupported categories. Files are limited to 10 MB. Meal names allow 200 characters and notes 5,000 characters.
+Settings → **Export data** downloads a version 1 meal backup with optional `foods` metadata containing custom foods and favourite IDs. **Import data** validates the entire file before replacement confirmation. Old version 1 meal backups and raw meal arrays still work and leave the food library unchanged. Earlier app versions can read the meal portion of new backups. Undo restores the previous plan and, when included, the previous food library.
 
-If localStorage is blocked or full, a persistent notice identifies the unsaved state. Changes remain usable in the current tab, and can be downloaded. Corrupt originals can be downloaded separately before starting fresh or restoring.
+Files are limited to 10 MB. Meal names support 200 characters, notes 5,000. Corrupt saved bytes remain protected until explicit recovery; download the original before replacing them. If storage is unavailable/full, current data remains usable in memory and persistent notices offer backup. Meal and food stores use two localStorage writes rather than a transaction: a partial disk failure is shown, the current in-memory data remains exportable, and PWA updates are blocked until addressed.
 
-## Structure
+## PWA and offline use
 
-`src/App.tsx` coordinates the application shell and actions. `src/pages` contains the Overview, Planner, category, and Settings pages. `src/components` contains reusable meal cards, the editor, repetition calendar, and native dialog. `src/hooks` isolates shared persistence, theme preferences, device dates, and browser routing. `src/lib` holds independent date and validated persistence utilities. `tests` covers data safety, routes, theme loading, and complete user workflows with Vitest and Testing Library.
+The production build generates a versioned `/sw.js`, precaching the exact HTML, hashed JavaScript/CSS, theme script, manifests, icons, and local food photography. Navigation routes and local planning remain available after offline preparation. Meals and foods live separately from the app cache.
 
-`npm run build` outputs a fully static application to `dist/`. `vercel.json` includes the [documented Vite SPA fallback](https://vercel.com/docs/frameworks/frontend/vite#using-vite-to-make-spas) so direct links and refreshes on the new routes work after a future approved Vercel deployment. No backend, environment variables, or paid API is required.
+A complete new build waits for an explicit Update action. Update checks run at registration, appropriate focus/reconnection events, and hourly while visible. Open editors, confirmations, food sheets, and unsaved storage errors block reloads; the permission is checked again at activation. Older caches remain while other windows may need them. Cleanup removes only obsolete app caches, never local meal/food storage.
 
-Browser QA uses Chrome responsive emulation at 375px, 768px, 1024px, and 1440px with both light and dark appearances. Physical iPhone/Safari verification remains a manual follow-up. Data is local to the browser; clearing browser data or closing a private browsing session can remove it. Meal ideas are derived from existing records, so removing every occurrence of a meal also removes its reusable idea. Meals have dates and categories, not exact times; the next planned meal uses date and category order.
+Compatible browsers expose an install button only when a real install prompt is available. On iPhone use Safari → Share → Add to Home Screen, keeping **Open as Web App** enabled when shown.
+
+Safari's localStorage is not copied into or shared with an installed iPhone Home Screen app. Export in Safari, then import inside the installed app. This separation was observed in an iOS 26.5 simulator and is documented by [WebKit](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/). Physical-device, Files-provider, and offline-relaunch checks remain separate from simulator and automated evidence.
+
+## Source and release
+
+`src/App.tsx` coordinates real state and actions. `TomatoPlanner`, `TomatoFoods`, and `FoodDialogs` implement the approved production design; the existing editor and date utilities remain shared. `useMeals` and `useFoods` isolate persistence. `fullBackup.ts` preserves backwards compatibility. `scripts/pwa.ts` generates the worker. All photography is local, with source credits in [docs/FOOD-IMAGES.md](docs/FOOD-IMAGES.md).
+
+The original isolated design study remains in `design-preview/` with its own [instructions](design-preview/README.md), separate origin, and memory-only sample data. It is not the production entry point.
+
+`npm run build` produces static `dist/`. The existing GitHub/Vercel integration deploys `main` to https://on-my-plate-six.vercel.app. `vercel.json` supplies SPA deep-link fallback and worker/manifest cache headers. No environment variables or paid services are needed. Production release requires explicit user authorization.

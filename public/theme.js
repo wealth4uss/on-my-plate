@@ -15,6 +15,17 @@
   var theme = dark ? "dark" : "light";
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
+  var manifest = document.getElementById("app-manifest");
+  if (manifest)
+    manifest.setAttribute(
+      "href",
+      dark ? "/manifest-dark.webmanifest" : "/manifest.webmanifest",
+    );
+  var statusBar = document.querySelector(
+    'meta[name="apple-mobile-web-app-status-bar-style"]',
+  );
+  if (statusBar)
+    statusBar.setAttribute("content", dark ? "black-translucent" : "default");
   var meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", dark ? "#191919" : "#F7F7F5");
+  if (meta) meta.setAttribute("content", dark ? "#000000" : "#F2F2F7");
 })();
