@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/preview.tsbuildinfo"
+  },
+  "include": ["src", "vite.config.ts"]
+}
