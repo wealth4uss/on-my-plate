@@ -145,10 +145,10 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 13px;
+  gap: 0;
   width: 100%;
   min-height: 88px;
-  padding: 16px 15px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -168,6 +168,49 @@
 }
 .foods-row:active {
   background: var(--surface-2);
+}
+.foods-select-food {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  min-height: 94px;
+  padding: 15px 0 15px 14px;
+  flex: 1;
+  text-align: left;
+  border-radius: 12px;
+}
+.foods-select-food:focus-visible {
+  outline-offset: -4px;
+}
+.foods-options {
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0 3px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--secondary);
+}
+.foods-options:hover,
+.foods-options:active {
+  background: var(--surface-2);
+}
+.foods-options:focus-visible {
+  outline-offset: -3px;
+}
+.foods-restore-removed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  width: 100%;
+  margin-top: 8px;
+  color: var(--accent-ink);
+  font-size: 14px;
+  font-weight: 550;
+  border-radius: 12px;
 }
 .foods-thumbnail {
   display: grid;

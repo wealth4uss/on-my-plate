@@ -61,6 +61,10 @@ export function PreviewSheet({
       else document.body.setAttribute("style", oldStyle);
       window.scrollTo(0, scroll);
       if (previous?.isConnected) previous.focus({ preventScroll: true });
+      else
+        document
+          .querySelector<HTMLElement>(".preview-main")
+          ?.focus({ preventScroll: true });
     };
   }, []);
   return (

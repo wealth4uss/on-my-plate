@@ -1,62 +1,56 @@
-# On My Plate — mobile design preview
+# On My Plate — My Kitchen design preview
 
-An isolated, interactive design study for **Today**, **Week**, and **My Foods**. It uses the project's existing React, TypeScript, Vite, Tailwind, and Lucide dependencies. It does not replace or import the production application.
+A separate local preview of **Today**, **Week**, and **My Kitchen**. It shares the application's iOS presentation, local ingredient catalogue and recipe matching engine. All preview data uses its own storage namespace; production data is never read or changed by preview interactions.
 
-## Open locally
+## Run locally
 
-Run these commands from the repository root, after the existing dependencies are installed:
+From the repository root:
 
 ```sh
 ./node_modules/.bin/vite --config design-preview/vite.config.ts
 ```
 
-Open **http://127.0.0.1:5190/**. Direct preview links:
+- Today: http://127.0.0.1:5190/#today
+- Week: http://127.0.0.1:5190/#week
+- My Kitchen: http://127.0.0.1:5190/#foods (the old fragment remains compatible; #kitchen also works)
+- Dark: http://127.0.0.1:5190/?theme=dark#foods
 
-- Today: `http://127.0.0.1:5190/#today`
-- Week: `http://127.0.0.1:5190/#week`
-- My Foods: `http://127.0.0.1:5190/#foods`
-- Start in dark mode: `http://127.0.0.1:5190/?theme=dark#today`
+The header opens Settings for appearance and preview backup/restore. Appearance now persists in the preview. The preview does not register a service worker or modify the production PWA.
 
-The header Settings button switches appearance while the preview is open. All prototype changes reset on reload.
+## Features
 
-## Check and build the preview
+Add and search Nigerian staples and custom ingredients without choosing meal categories. Tap an ingredient to mark it unavailable; its action sheet also offers removal. Removal has Undo, and catalogue ingredients can always be re-added. Availability is never consumed by a suggestion.
+
+Today automatically shows category-appropriate ideas from the available ingredients. Ready meals and partial matches are clearly separated, with every missing essential listed. Week generates seven days of suggestions with variety where the kitchen allows it. Individual swaps, Keep, manual meal editing and date navigation use the same polished mobile controls as the app.
+
+The local catalogue has 53 ingredients and 30 curated meal ideas. Custom ingredients do not invent new recipes; add known catalogue ingredients to match curated ideas. Recipe matching does not track quantities, cooking instructions or equipment.
+
+## Isolation and migration
+
+New keys:
+
+- `on-my-plate:design-preview:kitchen:v1`: inventory, custom ingredients and recipe proposals.
+- `on-my-plate:design-preview:kitchen-meals:v1`: saved meal snapshots.
+- `on-my-plate:design-preview:theme:v1`: preview appearance.
+
+Previous `on-my-plate:design-preview:foods:v1` and `on-my-plate:design-preview:plans:v1` bytes remain untouched. Legacy plan snapshots are read into the view when the new meal store does not exist, and copied into the new store on the first confirmed meal change. No old meal name is interpreted as a raw ingredient. A saved empty new plan does not reseed old sample meals. Preview exports include the original legacy data for recovery. Malformed data is protected, and storage failures provide visible feedback and an in-memory session.
+
+Production meal, foods, kitchen and theme keys remain isolated, even if the preview shares an origin. Automated sentinel tests check this after complete user journeys.
+
+## Components and checks
+
+`DesignPreview.tsx` coordinates preview navigation and actions. `useKitchen.ts` explicitly supplies preview keys to the shared storage hook. `useKitchenMeals.ts` preserves legacy snapshots. `shared/KitchenScreen.tsx`, `shared/RecipeSwap.tsx`, `shared/kitchen.css` and `TomatoPlanner` supply presentation. Earlier food-library modules remain for legacy-data validation and recovery; they are not the active My Kitchen screen.
 
 ```sh
-./node_modules/.bin/tsc --project design-preview/tsconfig.json
+./node_modules/.bin/tsc -p design-preview/tsconfig.json
+./node_modules/.bin/vitest run --config design-preview/vitest.config.ts
 ./node_modules/.bin/vite build --config design-preview/vite.config.ts
-./node_modules/.bin/vite preview --config design-preview/vite.config.ts
 ```
 
-The standalone production preview runs at **http://127.0.0.1:5191/**. Build files stay inside `design-preview/dist/`; this does not build or overwrite the main application's `dist/`.
+Preview build output stays in `design-preview/dist/`. Tests cover ingredient search/add, availability, removal/Undo, refresh, matching, missing essentials, weekly planning/swaps, dirty-sheet dismissal, appearance, corrupt/unavailable storage, legacy snapshots and production-storage preservation.
 
-## Isolation
+## Review limitations
 
-- A separate Vite root, HTML entry point, CSS, TypeScript configuration, and browser origin.
-- No production components, routing hooks, meal utilities, theme bootstrap, or PWA plugin are imported.
-- No localStorage, sessionStorage, IndexedDB, service worker, authentication, API, or server data integration.
-- Sample food, favourite, daily plan, and weekly plan states live only in React memory.
-- Navigation uses preview-only URL fragments. All photography is served locally; source credits are in [ASSETS.md](ASSETS.md).
+The mobile safe-area, visual-viewport, keyboard scrolling, touch targets, focus and reduced-motion rules are implemented. Current native browser automation returned blank Chrome captures, a Safari timeout and an unavailable simulator window during interaction, so this update has no completed fresh mobile screenshot review. Physical iPhone, exact 375/390/430/440px layouts, keyboard and VoiceOver review remain pending. Earlier screenshots of the old My Foods design do not verify this update.
 
-## Components
-
-- `DesignPreview.tsx`: shell, Today, Week, floating navigation, suggestion/keep/swap states, appearance choices, and custom food prototype.
-- `FoodsScreen.tsx`: searchable grouped food lists, category controls, and favourite selection.
-- `PreviewSheet.tsx`: modal bottom sheet with native focus containment, visible dismissal, backdrop/Escape handling, background scroll locking, and visual-viewport sizing.
-- `model.ts`: realistic sample foods and local date helpers.
-- `preview.css` and `foods.css`: the warm tomato design system, light/dark surfaces, responsive spacing, safe areas, selected/pressed/focus states, and reduced-motion support.
-
-## Scope and limitations
-
-This is a design prototype. Suggestions cycle through sample foods and selected favourites; they are not a production recommendation engine. Custom foods and plan changes are deliberately temporary. Dates use the device's current date when the preview starts. There is no monthly calendar, backup flow, or installation flow in this preview.
-
-The intended review widths are 375px, 390px, 430px, and 440px. Wider browsers show the same mobile composition alongside a small design-study note. Browser screenshots and emulator testing do not establish physical-iPhone keyboard, safe-area, or VoiceOver behavior; those checks should accompany any future approved integration.
-
-## Review results
-
-Reviewed screenshots of Today, Week, and My Foods in both light and dark themes in mobile Safari on an iPhone 17 Pro Max simulator running iOS 26.5. Verified tab switching, appearance switching, opening the swap sheet, selecting berry oats, and applying the swap to Today. Selected states and meal counts updated visibly.
-
-The final standalone TypeScript check and preview build pass. A SHA-256 comparison of all 59 existing project files confirms no changes since this preview task began. Source and bundle scans confirm no browser storage access or production data keys. All food imagery is local.
-
-The exact 375px, 390px, and 430px device layouts and the software-keyboard flow still need direct verification; responsive rules are implemented for those widths. Physical iPhone, VoiceOver, and larger-text testing remain unverified. These are review limitations, not production integration claims.
-
-Production code, storage, and existing uncommitted changes were outside this preview's scope. No commit, push, deployment, or integration is part of this delivery.
+No commit, push or deployment is included.

@@ -1,810 +1,615 @@
-import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { undoGeneratedPlan } from "../../shared/planUndo";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CircleAlert, CircleCheck, X } from "lucide-react";
+import { TomatoPlanner } from "../../src/components/TomatoPlanner";
+import { MealEditor } from "../../src/components/MealEditor";
+import type { EditorState } from "../../src/components/MealEditor";
+import { RepeatMeal } from "../../src/components/RepeatMeal";
+import { Settings } from "../../src/pages/Settings";
+import { CategoryPage } from "../../src/pages/CategoryPage";
+import { useDeviceToday } from "../../src/hooks/useDeviceToday";
+import { weekDates } from "../../src/lib/dates";
+import type { Category, Meal } from "../../src/lib/meals";
+import type { MealActions, Path, ToastMessage } from "../../src/lib/ui";
+import { createFullBackup, parseFullBackup } from "../../src/lib/fullBackup";
+import { RecipeSwap } from "../../shared/RecipeSwap";
+import { KitchenSheet } from "../../shared/KitchenScreen";
 import {
-  ArrowLeft,
-  ArrowRight,
-  ArrowRightLeft,
-  CalendarDays,
-  Check,
-  CheckCheck,
-  ChevronLeft,
-  ChevronRight,
-  Coffee,
-  Cookie,
-  Heart,
-  Moon,
-  Plus,
-  Settings2,
-  Shuffle,
-  Sun,
-  Utensils,
-  X,
-} from "lucide-react";
-import { FoodsScreen } from "./FoodsScreen";
-import { PreviewSheet } from "./PreviewSheet";
-import {
-  categoryLabels,
-  dateKey,
-  formatDate,
-  initialFavourites,
-  initialFoods,
-  mainCategories,
-  mondayOf,
-  shiftDay,
-} from "./model";
-import type { Food, FoodCategory, MainCategory } from "./model";
+  findRecipe,
+  matchRecipe,
+  suggestDay,
+  suggestWeek,
+} from "../../shared/kitchen";
+import type { RecipeMatch } from "../../shared/kitchen";
+import { useKitchen } from "./useKitchen";
+import { useKitchenMeals } from "./useKitchenMeals";
 
-type Page = "today" | "week" | "foods";
-type Choice = { foodId: string; kept: boolean };
-type DayPlan = Record<MainCategory, Choice>;
-type Sheet =
-  | { type: "swap"; category: MainCategory; day: string }
-  | { type: "settings" }
-  | { type: "custom" };
-const icons = { breakfast: Coffee, lunch: Sun, dinner: Moon, snacks: Cookie };
-const tabs = [
-  { id: "today" as const, label: "Today", Icon: Sun },
-  { id: "week" as const, label: "Week", Icon: CalendarDays },
-  { id: "foods" as const, label: "My Foods", Icon: Heart },
-];
-const getPage = (): Page =>
-  ["today", "week", "foods"].includes(location.hash.slice(1))
-    ? (location.hash.slice(1) as Page)
-    : "today";
-
-function FoodImage({
-  food,
-  className = "",
-}: {
-  food: Food;
-  className?: string;
-}) {
-  const Icon = icons[food.category];
-  return (
-    <span className={`food-image ${className} food-image-${food.category}`}>
-      <Icon size={30} aria-hidden="true" />
-      {food.image && (
-        <img
-          src={food.image}
-          alt=""
-          loading="lazy"
-          onError={(e) => {
-            e.currentTarget.style.display = "none";
-          }}
-        />
-      )}
-    </span>
+const PREVIEW_THEME = "on-my-plate:design-preview:theme:v1";
+const paths: Record<string, Path> = {
+  today: "/",
+  week: "/planner",
+  foods: "/meals",
+  kitchen: "/meals",
+  settings: "/settings",
+  breakfast: "/breakfast",
+  lunch: "/lunch",
+  dinner: "/dinner",
+  snacks: "/snacks",
+};
+function initialPath() {
+  return paths[location.hash.slice(1)] ?? "/";
+}
+function download(content: string, filename: string) {
+  const url = URL.createObjectURL(
+    new Blob([content], { type: "application/json" }),
   );
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Shared presentation and scoped persistence. Every data key belongs to this preview. */
 export function DesignPreview() {
-  const [page, setPage] = useState<Page>(getPage);
-  const [theme, setTheme] = useState<"light" | "dark">(() =>
-    new URLSearchParams(location.search).get("theme") === "dark"
-      ? "dark"
-      : "light",
-  );
-  const [today] = useState(() => {
-    const date = new Date();
-    date.setHours(12, 0, 0, 0);
-    return date;
+  const today = useDeviceToday();
+  const [path, setPath] = useState<Path>(initialPath);
+  const [date, setDate] = useState(today);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const kitchen = useKitchen(setToast);
+  const {
+    meals,
+    mealsRef,
+    error: mealsError,
+    rawCorrupt: unreadableMeals,
+    persist,
+  } = useKitchenMeals(setToast);
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const query = new URLSearchParams(location.search).get("theme");
+    if (query === "dark" || query === "light") return query;
+    try {
+      const saved = localStorage.getItem(PREVIEW_THEME);
+      if (saved === "dark" || saved === "light") return saved;
+    } catch {
+      /* Appearance is still available in this tab. */
+    }
+    return "light";
   });
-  const [foods, setFoods] = useState(initialFoods);
-  const [favourites, setFavourites] = useState(
-    () => new Set(initialFavourites),
-  );
-  const initialPlan: DayPlan = {
-    breakfast: { foodId: "avocado-toast", kept: true },
-    lunch: { foodId: "jollof", kept: false },
-    dinner: { foodId: "pasta", kept: false },
-  };
-  const [plans, setPlans] = useState<Record<string, DayPlan>>(() => {
-    const start = mondayOf(today);
-    const samples = Object.fromEntries(
-      Array.from({ length: 7 }, (_, i) => [
-        dateKey(shiftDay(start, i)),
-        {
-          breakfast: {
-            foodId: i % 2 ? "berry-oats" : "avocado-toast",
-            kept: false,
-          },
-          lunch: { foodId: i % 2 ? "grain-bowl" : "jollof", kept: false },
-          dinner: { foodId: i % 2 ? "salmon" : "pasta", kept: false },
-        },
-      ]),
-    );
-    return { ...samples, [dateKey(today)]: initialPlan };
-  });
-  const [weekStart, setWeekStart] = useState(() => mondayOf(today));
-  const [selectedDay, setSelectedDay] = useState(() => dateKey(today));
-  const [sheet, setSheet] = useState<Sheet | null>(null);
-  const [swapChoice, setSwapChoice] = useState("");
-  const [message, setMessage] = useState("");
-  const [customName, setCustomName] = useState("");
-  const [customCategory, setCustomCategory] =
-    useState<FoodCategory>("breakfast");
-  const [customDiscard, setCustomDiscard] = useState(false);
-  const [round, setRound] = useState(0);
-  const headings = { today: "Today", week: "This Week", foods: "My Foods" };
-  const contentRef = useRef<HTMLElement>(null);
-  const scrolls = useRef<Record<Page, number>>({ today: 0, week: 0, foods: 0 });
-  const currentPage = useRef(page);
+  const [themeError, setThemeError] = useState<string | null>(null);
+  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [repeating, setRepeating] = useState<Meal | null>(null);
+  const [swapping, setSwapping] = useState<{
+    meal?: Meal;
+    category: Category;
+    date: string;
+  } | null>(null);
+  const [restore, setRestore] = useState<ReturnType<
+    typeof parseFullBackup
+  > | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const undo = useRef<HTMLButtonElement>(null);
+  const round = useRef(0);
+  const suggestions = useMemo(() => {
+    const result: Record<string, Partial<Record<Category, RecipeMatch>>> = {};
+    for (const [day, plan] of Object.entries(kitchen.snapshot.plans)) {
+      result[day] = {};
+      for (const category of Object.keys(plan) as Category[]) {
+        const recipe = findRecipe(plan[category] ?? "");
+        if (recipe && recipe.categories.includes(category))
+          result[day][category] = matchRecipe(recipe, kitchen.availableIds);
+      }
+    }
+    if (path === "/")
+      result[date] = { ...suggestDay(kitchen.availableIds), ...result[date] };
+    return result;
+  }, [kitchen.snapshot, date, path]);
   useEffect(() => {
-    const changed = () => {
-      scrolls.current[currentPage.current] = window.scrollY;
-      setPage(getPage());
+    const change = () => {
+      if (paths[location.hash.slice(1)]) setPath(initialPath());
     };
-    window.addEventListener("hashchange", changed);
-    return () => window.removeEventListener("hashchange", changed);
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
   }, []);
   useEffect(() => {
-    document.title = `${headings[page]} — On My Plate Design Preview`;
-    if (currentPage.current !== page) {
-      window.scrollTo({ top: scrolls.current[page], behavior: "instant" });
-      contentRef.current?.focus({ preventScroll: true });
-      currentPage.current = page;
-    }
-  }, [page]);
-  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute("content", theme === "dark" ? "#000000" : "#F2F2F7");
+    try {
+      localStorage.setItem(PREVIEW_THEME, theme);
+      setThemeError(null);
+    } catch {
+      setThemeError(
+        "Appearance is available in this tab; browser saving is unavailable.",
+      );
+    }
   }, [theme]);
   useEffect(() => {
-    if (!message) return;
-    const timer = setTimeout(() => setMessage(""), 3400);
-    return () => clearTimeout(timer);
-  }, [message]);
-  function getFood(id: string) {
-    return foods.find((food) => food.id === id)!;
+    if (!toast || toast.error) return;
+    const timeout = setTimeout(
+      () => setToast(null),
+      toast.action ? 12000 : 5000,
+    );
+    return () => clearTimeout(timeout);
+  }, [toast]);
+  useEffect(() => {
+    if (toast?.action?.label === "Undo")
+      undo.current?.focus({ preventScroll: true });
+  }, [toast]);
+  function navigate(target: Path, chosen?: string) {
+    setPath(target);
+    if (chosen) setDate(chosen);
+    else if (target === "/") setDate(today);
+    const hash =
+      target === "/"
+        ? "today"
+        : target === "/planner"
+          ? "week"
+          : target === "/meals"
+            ? "foods"
+            : target.slice(1);
+    if (location.hash !== `#${hash}`) location.hash = hash;
   }
-  function candidate(category: MainCategory, offset: number) {
-    const all = foods.filter((food) => food.category === category);
-    const selected = all.filter((food) => favourites.has(food.id));
-    const pool = selected.length ? selected : all;
-    return pool[offset % pool.length];
+  function add(category: Category = "breakfast", chosen = date) {
+    setEditor({ category, date: chosen });
   }
-  function suggestedPlan(offset: number): DayPlan {
-    return Object.fromEntries(
-      mainCategories.map((category, index) => [
-        category,
-        { foodId: candidate(category, offset + index).id, kept: false },
-      ]),
-    ) as DayPlan;
-  }
-  function suggestToday() {
-    setRound(round + 1);
-    setPlans((old) => {
-      const key = dateKey(today);
-      const next = suggestedPlan(round + 1);
-      for (const category of mainCategories)
-        if (old[key][category].kept) next[category] = old[key][category];
-      return { ...old, [key]: next };
-    });
-    setMessage("A fresh little plan for today. Keep what sounds good.");
-  }
-  function toggleKeep(day: string, category: MainCategory) {
-    const choice = plans[day][category];
-    setPlans((old) => ({
-      ...old,
-      [day]: { ...old[day], [category]: { ...choice, kept: !choice.kept } },
-    }));
-    setMessage(
-      choice.kept
-        ? "Back to an idea. You can choose something else."
-        : `${categoryLabels[category]} is on your plate.`,
+  function keep(category: Category, day = date) {
+    const choice = suggestions[day]?.[category];
+    if (!choice?.canPrepare) return;
+    if (
+      mealsRef.current.some(
+        (meal) => meal.date === day && meal.category === category,
+      )
+    )
+      return;
+    persist(
+      [
+        ...mealsRef.current,
+        {
+          id: crypto.randomUUID(),
+          name: choice.recipe.name,
+          category,
+          date: day,
+          note: "",
+        },
+      ],
+      "Meal added to your plate.",
     );
   }
-  function openSwap(day: string, category: MainCategory) {
-    setSwapChoice(plans[day][category].foodId);
-    setSheet({ type: "swap", day, category });
-  }
-  function applySwap() {
-    if (sheet?.type !== "swap") return;
-    setPlans((old) => ({
-      ...old,
-      [sheet.day]: {
-        ...old[sheet.day],
-        [sheet.category]: { foodId: swapChoice, kept: false },
-      },
-    }));
-    setSheet(null);
-    setMessage("A little change of plan. Looking good.");
-  }
-  function planWeek() {
-    setRound(round + 1);
-    setPlans((old) => {
-      const next = { ...old };
-      for (let i = 0; i < 7; i++) {
-        const key = dateKey(shiftDay(weekStart, i));
-        const suggestion = suggestedPlan(round + i);
-        for (const category of mainCategories)
-          if (old[key]?.[category]?.kept)
-            suggestion[category] = old[key][category];
-        next[key] = suggestion;
-      }
-      return next;
-    });
-    setMessage("Your week, a little easier. Swap anything you fancy.");
-  }
-  function closeSheet() {
-    if (sheet?.type === "custom" && customName.trim()) {
-      setCustomDiscard(true);
-      return;
+  const actions: MealActions = {
+    onEdit: (meal) =>
+      setEditor({ meal, date: meal.date, category: meal.category }),
+    onCopy: (meal) =>
+      setEditor({ meal, date: meal.date, category: meal.category, copy: true }),
+    onMove: (meal) =>
+      setEditor({ meal, date: meal.date, category: meal.category, move: true }),
+    onRepeat: setRepeating,
+    onDelete: (meal) =>
+      persist(
+        mealsRef.current.filter((item) => item.id !== meal.id),
+        "Meal removed.",
+        {
+          label: "Undo",
+          run: () => {
+            if (!mealsRef.current.some((item) => item.id === meal.id))
+              persist([...mealsRef.current, meal], "Meal restored.");
+          },
+        },
+      ),
+  };
+  function exportPreview() {
+    try {
+      const backup = JSON.parse(
+        createFullBackup(
+          mealsRef.current,
+          undefined,
+          kitchen.rawCorrupt === undefined || kitchen.hasWorkingSnapshot
+            ? kitchen.snapshotRef.current
+            : undefined,
+        ),
+      );
+      backup.preview = true;
+      backup.legacyPreviewData = Object.fromEntries(
+        ["foods", "plans"].map((key) => {
+          const storageKey = `on-my-plate:design-preview:${key}:v1`;
+          try {
+            return [storageKey, localStorage.getItem(storageKey)];
+          } catch {
+            return [storageKey, null];
+          }
+        }),
+      );
+      if (unreadableMeals) backup.unreadablePreviewMeals = unreadableMeals;
+      if (kitchen.rawCorrupt !== undefined)
+        backup.unreadableKitchen = kitchen.rawCorrupt;
+      download(
+        JSON.stringify(backup, null, 2),
+        `on-my-plate-preview-${today}.json`,
+      );
+      setToast({
+        message: "Preview backup downloaded. Production data was not accessed.",
+      });
+    } catch {
+      setToast({
+        message: "The preview backup could not be downloaded.",
+        error: true,
+      });
     }
-    setSheet(null);
-    setCustomDiscard(false);
   }
-  function addCustom(event: FormEvent) {
-    event.preventDefault();
-    if (!customName.trim()) return;
-    const food: Food = {
-      id: `custom-${Date.now()}`,
-      name: customName.trim(),
-      detail: "A favourite of yours",
-      category: customCategory,
-    };
-    setFoods((old) => [...old, food]);
-    setFavourites((old) => new Set([...old, food.id]));
-    setCustomName("");
-    setSheet(null);
-    setMessage(`${food.name} added to your favourites.`);
-  }
-  const todaysPlan = plans[dateKey(today)];
-  const kept = mainCategories.filter(
-    (category) => todaysPlan[category].kept,
-  ).length;
-  const weekDays = Array.from({ length: 7 }, (_, i) => shiftDay(weekStart, i));
+  const category =
+    path === "/snacks"
+      ? "snack"
+      : ["/breakfast", "/lunch", "/dinner"].includes(path)
+        ? (path.slice(1) as Category)
+        : null;
   return (
-    <div className="preview-root" data-theme={theme}>
-      <div className="preview-stage">
-        <header className="preview-topbar">
-          <a
-            className="preview-wordmark"
-            href="#today"
-            aria-label="On My Plate Today"
-          >
-            <span className="preview-logo">
-              <Utensils size={16} />
-            </span>
-            on my plate<span className="wordmark-dot">.</span>
-          </a>
-          <button
-            className="circle-control settings-control"
-            aria-label="Open appearance settings"
-            onClick={() => setSheet({ type: "settings" })}
-          >
-            <Settings2 size={21} />
-          </button>
-        </header>
-        <main className="preview-main" ref={contentRef} tabIndex={-1}>
-          <header className="preview-page-heading">
-            <p className="eyebrow">
-              {page === "today"
-                ? formatDate(today, {
-                    weekday: "long",
-                    month: "long",
-                    day: "numeric",
-                  })
-                : page === "week"
-                  ? `${formatDate(weekStart, { month: "long" })} ${weekStart.getFullYear()}`
-                  : "GOOD THINGS, HAND-PICKED"}
-            </p>
-            <h1>
-              {headings[page]}
-              <span>.</span>
-            </h1>
-            <p className="heading-support">
-              {page === "today"
-                ? "Good food. One less thing to think about."
-                : page === "week"
-                  ? "A little plan. A much easier week."
-                  : "Your favourites. Always an option."}
-            </p>
-          </header>
-          <div className="preview-screen" hidden={page !== "today"}>
-            <div className="section-heading">
-              <h2>On your plate</h2>
-              <span className="daily-progress">
-                <span className="progress-dots" aria-hidden="true">
-                  {mainCategories.map((_, i) => (
-                    <i key={i} className={i < kept ? "filled" : ""} />
-                  ))}
-                </span>
-                {kept} of 3 kept
-              </span>
-            </div>
-            <div className="today-meals">
-              {mainCategories.map((category) => {
-                const Icon = icons[category];
-                const choice = todaysPlan[category];
-                const food = getFood(choice.foodId);
-                return (
-                  <section
-                    className="today-meal"
-                    key={category}
-                    aria-label={categoryLabels[category]}
-                  >
-                    <div className="meal-section-heading">
-                      <h3>
-                        <Icon size={16} />
-                        {categoryLabels[category]}
-                      </h3>
-                      <span
-                        className={
-                          choice.kept ? "meal-state is-kept" : "meal-state"
-                        }
-                      >
-                        {choice.kept ? (
-                          <>
-                            <Check size={12} />
-                            On your plate
-                          </>
-                        ) : (
-                          "Suggested for you"
-                        )}
-                      </span>
-                    </div>
-                    <div
-                      className={`today-meal-card ${choice.kept ? "meal-card-kept" : ""}`}
-                    >
-                      <div className="meal-card-content">
-                        <FoodImage food={food} />
-                        <div className="meal-copy">
-                          <h4>{food.name}</h4>
-                          <p>{food.detail}</p>
-                        </div>
-                      </div>
-                      <div className="meal-card-actions">
-                        <button
-                          onClick={() => openSwap(dateKey(today), category)}
-                          aria-label={`Swap ${category}`}
-                        >
-                          <ArrowRightLeft size={16} />
-                          Swap
-                        </button>
-                        <button
-                          className={choice.kept ? "kept-button" : ""}
-                          onClick={() => toggleKeep(dateKey(today), category)}
-                          aria-label={`${choice.kept ? "Unkeep" : "Keep"} ${category}`}
-                          aria-pressed={choice.kept}
-                        >
-                          {choice.kept ? (
-                            <CheckCheck size={17} />
-                          ) : (
-                            <Check size={17} />
-                          )}
-                          {choice.kept ? "Kept" : "Keep"}
-                        </button>
-                      </div>
-                    </div>
-                  </section>
-                );
-              })}
-            </div>
-            <button
-              className="preview-primary suggest-button"
-              onClick={suggestToday}
-              disabled={kept === 3}
-            >
-              {kept === 3 ? <CheckCheck size={20} /> : <Shuffle size={20} />}
-              <span>
-                {kept === 3 ? "You’re all set for today" : "Suggest for today"}
-              </span>
-              {kept !== 3 && <ArrowRight size={19} />}
-            </button>
-            <p className="action-footnote">
-              A few ideas from your favourites. Always your choice.
-            </p>
-          </div>
-          <div className="preview-screen week-screen" hidden={page !== "week"}>
-            <div className="week-range">
-              <button
-                className="circle-control"
-                aria-label="Previous week"
-                onClick={() => {
-                  const next = shiftDay(weekStart, -7);
-                  setWeekStart(next);
-                  setSelectedDay(dateKey(next));
-                }}
-              >
-                <ChevronLeft size={21} />
-              </button>
-              <strong>
-                {formatDate(weekStart, { month: "short", day: "numeric" })}
-                <span> — </span>
-                {formatDate(shiftDay(weekStart, 6), {
-                  month: "short",
-                  day: "numeric",
-                })}
-              </strong>
-              <button
-                className="circle-control"
-                aria-label="Next week"
-                onClick={() => {
-                  const next = shiftDay(weekStart, 7);
-                  setWeekStart(next);
-                  setSelectedDay(dateKey(next));
-                }}
-              >
-                <ChevronRight size={21} />
-              </button>
-            </div>
-            <div className="week-date-strip" aria-label="Choose a day">
-              {weekDays.map((day) => {
-                const key = dateKey(day);
-                return (
-                  <button
-                    key={key}
-                    className={selectedDay === key ? "selected" : ""}
-                    aria-pressed={selectedDay === key}
-                    aria-label={formatDate(day, {
-                      weekday: "long",
-                      month: "long",
-                      day: "numeric",
-                    })}
-                    onClick={() => {
-                      setSelectedDay(key);
-                      document
-                        .getElementById(`preview-day-${key}`)
-                        ?.scrollIntoView({
-                          behavior: window.matchMedia(
-                            "(prefers-reduced-motion: reduce)",
-                          ).matches
-                            ? "instant"
-                            : "smooth",
-                          block: "start",
-                        });
-                    }}
-                  >
-                    <span>{formatDate(day, { weekday: "narrow" })}</span>
-                    <strong>{day.getDate()}</strong>
-                    <i className={plans[key] ? "has-plan" : ""} />
+    <>
+      <TomatoPlanner
+        path={path}
+        today={today}
+        date={date}
+        view="week"
+        meals={meals}
+        foods={[]}
+        theme={theme}
+        suggestions={suggestions}
+        actions={actions}
+        onNavigate={navigate}
+        onDate={setDate}
+        onAdd={add}
+        kitchen={{
+          ingredients: kitchen.ingredients,
+          inventory: kitchen.inventory,
+          onAdd: kitchen.addIngredient,
+          onAvailability: kitchen.setAvailable,
+          onRemove: (id) => {
+            const removed = kitchen.removeIngredient(id);
+            if (removed)
+              setToast({
+                message: "Ingredient removed. Your planned meals are kept.",
+                action: {
+                  label: "Undo",
+                  run: () => kitchen.undoRemoval(removed),
+                },
+              });
+          },
+          migrationNotice: kitchen.snapshot.legacyFoodsPresent
+            ? "Your previous foods and suggestions are preserved. Previous suggestions stay as a plan; add ingredients for new kitchen-based ideas. Your preview backup includes the originals."
+            : undefined,
+        }}
+        onSuggestToday={() => {
+          const choices = suggestDay(kitchen.availableIds, ++round.current);
+          if (!Object.keys(choices).length) {
+            navigate("/meals");
+            setToast({
+              message:
+                "No matching meals yet. Add a few more ingredients to your kitchen.",
+            });
+            return;
+          }
+          const plan = { ...kitchen.snapshotRef.current.plans[date] };
+          for (const key of Object.keys(choices) as Category[])
+            if (
+              !mealsRef.current.some(
+                (meal) => meal.date === date && meal.category === key,
+              )
+            )
+              plan[key] = choices[key]!.recipe.id;
+          kitchen.setPlans(
+            { ...kitchen.snapshotRef.current.plans, [date]: plan },
+            Object.keys(choices).length
+              ? "Fresh ideas from your kitchen. Missing essentials are shown."
+              : "Add a few ingredients in My Kitchen to see meal ideas.",
+          );
+        }}
+        onPlanWeek={() => {
+          const generated = suggestWeek(kitchen.availableIds, ++round.current);
+          if (!generated.some((day) => Object.keys(day).length)) {
+            navigate("/meals");
+            setToast({
+              message:
+                "Add a few ingredients first. We’ll show what you can make and what’s missing.",
+            });
+            return;
+          }
+          const previous = kitchen.snapshotRef.current.plans;
+          const next = { ...previous };
+          weekDates(date).forEach((day, index) => {
+            next[day] = { ...next[day] };
+            for (const key of Object.keys(generated[index]) as Category[])
+              if (
+                !mealsRef.current.some(
+                  (meal) => meal.date === day && meal.category === key,
+                )
+              )
+                next[day][key] = generated[index][key]!.recipe.id;
+          });
+          if (kitchen.setPlans(next))
+            setToast({
+              message: "Seven days suggested. Your saved meals are kept.",
+              action: {
+                label: "Undo",
+                run: () =>
+                  kitchen.setPlans((current) =>
+                    undoGeneratedPlan(current, previous, next),
+                  ),
+              },
+            });
+        }}
+        onSwap={(meal) =>
+          setSwapping({ meal, category: meal.category, date: meal.date })
+        }
+        onKeepSuggestion={keep}
+        onSwapSuggestion={(category, day) =>
+          setSwapping({ category, date: day })
+        }
+        onError={(message) => setToast({ message, error: true })}
+        notices={
+          <>
+            {[kitchen.error, mealsError].filter(Boolean).map((error) => (
+              <div className="storage-warning" role="alert" key={error}>
+                <CircleAlert size={20} />
+                <div>
+                  <strong>Your preview data needs attention.</strong>
+                  <p>{error}</p>
+                  <button className="text-button" onClick={exportPreview}>
+                    Export preview backup
                   </button>
-                );
-              })}
-            </div>
-            <button
-              className="preview-primary plan-week-button"
-              onClick={planWeek}
-            >
-              <CalendarDays size={20} />
-              <span>Plan my week</span>
-              <ArrowRight size={19} />
-            </button>
-            <p className="action-footnote">
-              Keep your favourites. Leave the rest to a little inspiration.
-            </p>
-            <div className="week-day-list">
-              {weekDays.map((day) => {
-                const key = dateKey(day);
-                const plan = plans[key];
-                const isToday = key === dateKey(today);
-                return (
-                  <section
-                    className={`week-day ${selectedDay === key ? "selected-day" : ""}`}
-                    key={key}
-                    id={`preview-day-${key}`}
-                    aria-label={formatDate(day, {
-                      weekday: "long",
-                      month: "long",
-                      day: "numeric",
-                    })}
-                  >
-                    <div className="week-day-heading">
-                      <h2>
-                        {formatDate(day, { weekday: "long" })}
-                        <span>
-                          {formatDate(day, { month: "short", day: "numeric" })}
-                        </span>
-                      </h2>
-                      {isToday && <span className="today-badge">Today</span>}
-                    </div>
-                    {plan ? (
-                      <div className="week-day-card">
-                        {mainCategories.map((category) => {
-                          const food = getFood(plan[category].foodId);
-                          const Icon = icons[category];
-                          return (
-                            <div className="week-meal-row" key={category}>
-                              <span
-                                className={`week-category-icon category-${category}`}
-                              >
-                                <Icon size={18} />
-                              </span>
-                              <div>
-                                <span className="week-meal-category">
-                                  {categoryLabels[category]}
-                                </span>
-                                <h3>{food.name}</h3>
-                              </div>
-                              <button
-                                className="week-swap"
-                                aria-label={`Swap ${category} on ${formatDate(day, { weekday: "long" })}`}
-                                onClick={() => openSwap(key, category)}
-                              >
-                                <ArrowRightLeft size={17} />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="week-empty">
-                        <span>
-                          <Utensils size={19} />
-                        </span>
-                        <div>
-                          <strong>A little room for possibility</strong>
-                          <p>Let’s put something good here.</p>
-                        </div>
-                        <button
-                          className="circle-control"
-                          aria-label={`Suggest meals for ${formatDate(day, { weekday: "long" })}`}
-                          onClick={() => {
-                            setPlans((old) => ({
-                              ...old,
-                              [key]: suggestedPlan(round),
-                            }));
-                            setMessage("A little inspiration for your day.");
-                          }}
-                        >
-                          <Plus size={20} />
-                        </button>
-                      </div>
-                    )}
-                  </section>
-                );
-              })}
-            </div>
-          </div>
-          <div className="preview-screen" hidden={page !== "foods"}>
-            <FoodsScreen
-              foods={foods}
-              selected={favourites}
-              onToggle={(id) =>
-                setFavourites((old) => {
-                  const next = new Set(old);
-                  if (next.has(id)) next.delete(id);
-                  else next.add(id);
-                  return next;
-                })
-              }
-              onAddCustom={() => {
-                setCustomName("");
-                setCustomCategory("breakfast");
-                setCustomDiscard(false);
-                setSheet({ type: "custom" });
-              }}
-            />
-          </div>
-          <footer className="preview-page-footer">
-            <span className="footer-plate" aria-hidden="true" />A little less
-            wondering what to eat.
-            <small>Design preview · Sample meals · Nothing is saved</small>
-          </footer>
-        </main>
-        <nav className="preview-tabs" aria-label="Main navigation">
-          {tabs.map(({ id, label, Icon }) => (
-            <a
-              href={`#${id}`}
-              key={id}
-              className={page === id ? "active" : ""}
-              aria-current={page === id ? "page" : undefined}
-            >
-              <span className="preview-tab-icon">
-                <Icon size={22} strokeWidth={page === id ? 2.3 : 1.8} />
-              </span>
-              <span>{label}</span>
-            </a>
-          ))}
-        </nav>
-        {message && (
-          <div className="preview-toast" role="status">
-            <span>
-              <Check size={15} />
-            </span>
-            <p>{message}</p>
-            <button aria-label="Dismiss message" onClick={() => setMessage("")}>
-              <X size={17} />
-            </button>
-          </div>
-        )}
-        {sheet?.type === "swap" && (
-          <PreviewSheet
-            title={`A little switch for ${sheet.category}`}
-            subtitle="What sounds good instead?"
-            onClose={closeSheet}
-          >
-            <div
-              className="swap-options"
-              role="radiogroup"
-              aria-label={`${categoryLabels[sheet.category]} choices`}
-            >
-              {foods
-                .filter((food) => food.category === sheet.category)
-                .map((food) => (
-                  <label
-                    className={`swap-option ${swapChoice === food.id ? "selected" : ""}`}
-                    key={food.id}
-                  >
-                    <input
-                      type="radio"
-                      name="swap-food"
-                      value={food.id}
-                      checked={swapChoice === food.id}
-                      onChange={() => setSwapChoice(food.id)}
-                    />
-                    <FoodImage food={food} />
-                    <span className="swap-option-copy">
-                      <strong>{food.name}</strong>
-                      <span>{food.detail}</span>
-                    </span>
-                    <span className="selection-circle" aria-hidden="true">
-                      {swapChoice === food.id && <Check size={13} />}
-                    </span>
-                  </label>
-                ))}
-            </div>
-            <button
-              className="preview-primary sheet-confirm"
-              onClick={applySwap}
-            >
-              <Check size={19} />
-              This sounds good
-            </button>
-            <button className="sheet-cancel-action" onClick={closeSheet}>
-              Keep my current meal
-            </button>
-          </PreviewSheet>
-        )}
-        {sheet?.type === "settings" && (
-          <PreviewSheet
-            title="Make yourself at home"
-            subtitle="A little change of scenery."
-            onClose={closeSheet}
-          >
-            <div
-              className="appearance-options"
-              role="group"
-              aria-label="Appearance"
-            >
-              {(["light", "dark"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  className={theme === mode ? "selected" : ""}
-                  aria-pressed={theme === mode}
-                  onClick={() => setTheme(mode)}
-                >
-                  <span
-                    className={`appearance-mini appearance-mini-${mode}`}
-                    aria-hidden="true"
-                  >
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                  <span>
-                    {mode === "light" ? <Sun size={17} /> : <Moon size={17} />}{" "}
-                    {mode === "light" ? "Light" : "Dark"}
-                  </span>
-                  <span className="selection-circle" aria-hidden="true">
-                    {theme === mode && <Check size={13} />}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <p className="preview-settings-note">
-              This is a design preview. Meals, favourites, and appearance
-              changes stay here and reset when you reload. Your real meal plan
-              is untouched.
-            </p>
-            <button className="preview-primary" onClick={() => setSheet(null)}>
-              Lovely, let’s go
-            </button>
-          </PreviewSheet>
-        )}
-        {sheet?.type === "custom" && (
-          <PreviewSheet
-            title={customDiscard ? "Keep your new food?" : "Something you love"}
-            subtitle={
-              customDiscard
-                ? "Your food hasn’t been added yet."
-                : "Add a favourite of your own."
-            }
-            onClose={closeSheet}
-          >
-            {customDiscard ? (
-              <div className="custom-discard">
-                <button
-                  autoFocus
-                  className="preview-primary"
-                  onClick={() => setCustomDiscard(false)}
-                >
-                  <ArrowLeft size={18} />
-                  Keep editing
-                </button>
-                <button
-                  className="sheet-cancel-action destructive"
-                  onClick={() => {
-                    setCustomName("");
-                    setCustomDiscard(false);
-                    setSheet(null);
-                  }}
-                >
-                  Discard changes
-                </button>
+                </div>
               </div>
-            ) : (
-              <form className="custom-food-form" onSubmit={addCustom}>
-                <label htmlFor="custom-food-name">
-                  Food name
-                  <input
-                    id="custom-food-name"
-                    value={customName}
-                    onChange={(e) => setCustomName(e.target.value)}
-                    placeholder="What do you love to eat?"
-                    maxLength={80}
-                    required
-                    autoComplete="off"
-                    enterKeyHint="done"
-                  />
-                </label>
-                <fieldset>
-                  <legend>Feels right for</legend>
-                  <div className="custom-categories">
-                    {(["breakfast", "lunch", "dinner", "snacks"] as const).map(
-                      (category) => {
-                        const Icon = icons[category];
-                        return (
-                          <label
-                            className={
-                              customCategory === category ? "selected" : ""
-                            }
-                            key={category}
-                          >
-                            <input
-                              type="radio"
-                              name="custom-category"
-                              value={category}
-                              checked={customCategory === category}
-                              onChange={() => setCustomCategory(category)}
-                            />
-                            <Icon size={19} />
-                            <span>{categoryLabels[category]}</span>
-                          </label>
-                        );
-                      },
-                    )}
-                  </div>
-                </fieldset>
-                <button className="preview-primary" type="submit">
-                  <Plus size={20} />
-                  Add to My Foods
-                </button>
-                <p className="action-footnote">
-                  Just for this preview. A little taste of what’s possible.
-                </p>
-              </form>
-            )}
-          </PreviewSheet>
+            ))}
+          </>
+        }
+      >
+        {path === "/settings" && (
+          <>
+            <Settings
+              theme={theme}
+              onTheme={(value) =>
+                setTheme(
+                  value === "system"
+                    ? matchMedia("(prefers-color-scheme: dark)").matches
+                      ? "dark"
+                      : "light"
+                    : value,
+                )
+              }
+              themeError={themeError}
+              mealsCount={meals.length}
+              onExport={exportPreview}
+              onImport={() => file.current?.click()}
+              importing={false}
+              storageError={mealsError ?? kitchen.error}
+            />
+            <p className="kitchen-caption">
+              Design preview. Ingredients, appearance and meals save only in the
+              preview’s storage. Production data is untouched.
+            </p>
+          </>
         )}
-      </div>
-      <aside className="preview-desktop-note">
-        <span className="preview-desktop-mark">
-          <Utensils size={22} />
-        </span>
-        <span>
-          On My Plate <small>A fresh perspective.</small>
-        </span>
-        <p>
-          A mobile design study.
-          <br />
-          Three screens. A simpler daily ritual.
-        </p>
-        <span className="desktop-preview-badge">Interactive preview</span>
-      </aside>
-    </div>
+        {category && (
+          <CategoryPage
+            category={category}
+            meals={meals}
+            today={today}
+            onAdd={add}
+            actions={actions}
+          />
+        )}
+      </TomatoPlanner>
+      {swapping && (
+        <RecipeSwap
+          key={`${swapping.date}-${swapping.category}`}
+          category={swapping.category}
+          availableIds={kitchen.availableIds}
+          currentName={
+            swapping.meal?.name ??
+            suggestions[swapping.date]?.[swapping.category]?.recipe.name
+          }
+          requireAvailable={!!swapping.meal}
+          onClose={() => setSwapping(null)}
+          onSave={(choice) => {
+            if (swapping.meal) {
+              if (
+                !mealsRef.current.some((meal) => meal.id === swapping.meal!.id)
+              ) {
+                setToast({
+                  message: "This meal was removed in another tab.",
+                  error: true,
+                });
+                setSwapping(null);
+                return;
+              }
+              const latest = mealsRef.current.find(
+                (meal) => meal.id === swapping.meal!.id,
+              )!;
+              if (!choice.recipe.categories.includes(latest.category)) {
+                setToast({
+                  message:
+                    "This meal’s category changed in another tab. Open Swap again to see suitable options.",
+                  error: true,
+                });
+                setSwapping(null);
+                return;
+              }
+              if (
+                persist(
+                  mealsRef.current.map((meal) =>
+                    meal.id === swapping.meal!.id
+                      ? { ...meal, name: choice.recipe.name }
+                      : meal,
+                  ),
+                  "Meal swapped. Your notes and date are kept.",
+                )
+              )
+                setSwapping(null);
+            } else if (
+              kitchen.setPlans({
+                ...kitchen.snapshotRef.current.plans,
+                [swapping.date]: {
+                  ...kitchen.snapshotRef.current.plans[swapping.date],
+                  [swapping.category]: choice.recipe.id,
+                },
+              })
+            )
+              setSwapping(null);
+          }}
+        />
+      )}
+      {editor && (
+        <MealEditor
+          editor={editor}
+          onClose={() => setEditor(null)}
+          onSave={(meal, isNew) => {
+            if (!isNew && !mealsRef.current.some((item) => item.id === meal.id))
+              return "This meal was removed in another tab. Close this sheet and add a new meal.";
+            if (
+              persist(
+                isNew
+                  ? [...mealsRef.current, meal]
+                  : mealsRef.current.map((item) =>
+                      item.id === meal.id ? meal : item,
+                    ),
+                isNew ? "Meal added." : "Changes saved.",
+              )
+            )
+              setEditor(null);
+            else
+              return "Your original data is protected. Restore a valid backup first.";
+          }}
+        />
+      )}
+      {repeating && (
+        <RepeatMeal
+          meal={repeating}
+          onClose={() => setRepeating(null)}
+          onSave={(dates) => {
+            if (
+              persist(
+                [
+                  ...mealsRef.current,
+                  ...dates.map((day) => ({
+                    ...repeating,
+                    id: crypto.randomUUID(),
+                    date: day,
+                  })),
+                ],
+                "Meal repeated.",
+              )
+            )
+              setRepeating(null);
+            else
+              return "Your original data is protected. Restore a valid backup first.";
+          }}
+        />
+      )}
+      <input
+        ref={file}
+        type="file"
+        className="sr-only"
+        accept=".json,application/json"
+        aria-label="Restore JSON backup"
+        onChange={async (event) => {
+          const selected = event.target.files?.[0];
+          event.target.value = "";
+          if (!selected) return;
+          try {
+            if (selected.size > 10 * 1024 * 1024)
+              throw new Error("Choose a backup smaller than 10 MB.");
+            setRestore(parseFullBackup(await selected.text()));
+          } catch (error) {
+            setToast({
+              message:
+                error instanceof Error
+                  ? error.message
+                  : "This backup could not be read.",
+              error: true,
+            });
+          }
+        }}
+      />
+      {restore && (
+        <KitchenSheet
+          title="Restore this preview?"
+          onClose={() => setRestore(null)}
+        >
+          <p className="kitchen-caption">
+            Replace {meals.length} preview meals with {restore.meals.length}{" "}
+            meals
+            {restore.kitchen
+              ? " and restore this kitchen"
+              : ". Your kitchen will stay as it is"}
+            ? Production data stays untouched.
+          </p>
+          <button
+            className="preview-primary kitchen-save"
+            onClick={() => {
+              const oldMeals = mealsRef.current,
+                oldKitchen = kitchen.snapshotRef.current;
+              if (
+                restore.kitchen &&
+                !kitchen.applySnapshot(restore.kitchen, true)
+              )
+                return;
+              const includesKitchen = !!restore.kitchen;
+              persist(
+                restore.meals,
+                "Preview restored.",
+                {
+                  label: "Undo",
+                  run: () => {
+                    if (includesKitchen)
+                      kitchen.applySnapshot(oldKitchen, true);
+                    persist(oldMeals, "Previous preview restored.");
+                  },
+                },
+                true,
+              );
+              setRestore(null);
+            }}
+          >
+            Restore this backup
+          </button>
+          <button
+            className="kitchen-secondary"
+            onClick={() => setRestore(null)}
+          >
+            Keep current preview
+          </button>
+        </KitchenSheet>
+      )}
+      {toast && (
+        <div
+          className={`toast ${toast.error ? "toast-error" : ""}`}
+          role={toast.error ? "alert" : "status"}
+        >
+          <span>
+            {toast.error ? (
+              <CircleAlert size={19} />
+            ) : (
+              <CircleCheck size={19} />
+            )}
+          </span>
+          <p>{toast.message}</p>
+          {toast.action && (
+            <button
+              className="toast-action"
+              ref={undo}
+              onClick={toast.action.run}
+            >
+              {toast.action.label}
+            </button>
+          )}
+          <button
+            className="icon-button"
+            aria-label="Dismiss notification"
+            onClick={() => setToast(null)}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+    </>
   );
 }

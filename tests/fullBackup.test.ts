@@ -3,6 +3,8 @@ import { createFullBackup, parseFullBackup } from "../src/lib/fullBackup";
 import { createBackup, parseBackup } from "../src/lib/meals";
 import type { Meal } from "../src/lib/meals";
 import type { FoodsSnapshot } from "../src/lib/foods";
+import { emptyKitchenSnapshot } from "../src/lib/kitchenStorage";
+import { INGREDIENTS } from "../shared/kitchen";
 
 const meals: Meal[] = [
   {
@@ -41,6 +43,24 @@ const foods: FoodsSnapshot = {
 };
 
 describe("complete meal and food-library backups", () => {
+  it("round trips new kitchen data alongside untouched earlier foods and scheduled meal snapshots", () => {
+    const kitchen = {
+      ...emptyKitchenSnapshot(true),
+      customIngredients: [{ id: "custom-home-greens", name: "Home-grown greens" }],
+      inventory: [{ ingredientId: INGREDIENTS[0].id, available: true }, { ingredientId: "custom-home-greens", available: false }],
+      plans: { "2027-01-01": { dinner: "a-saved-recipe" } },
+    };
+    const text = createFullBackup(meals, foods, kitchen);
+    expect(parseFullBackup(text)).toEqual({ meals, foods, kitchen });
+    expect(parseBackup(text)).toEqual(meals);
+    expect(Object.hasOwn(parseFullBackup(createFullBackup(meals, foods)), "kitchen")).toBe(false);
+  });
+
+  it("rejects invalid kitchen metadata before returning meals or earlier food metadata", () => {
+    const invalidKitchen = { ...emptyKitchenSnapshot(), inventory: [{ ingredientId: "not-a-real-ingredient", available: true }] };
+    expect(() => parseFullBackup(JSON.stringify({ version: 1, meals, foods, kitchen: invalidKitchen }))).toThrow(/ingredient/);
+    expect(() => createFullBackup(meals, foods, invalidKitchen)).toThrow(/ingredient/);
+  });
   it("accepts existing v1 meal-only backups without inventing or clearing a food library", () => {
     const oldBackup = createBackup(meals);
     const imported = parseFullBackup(oldBackup);

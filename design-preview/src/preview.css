@@ -745,6 +745,65 @@ button:disabled {
   justify-content: center;
   color: var(--secondary);
 }
+.preview-toast > button.preview-undo {
+  color: var(--accent-ink);
+  font-size: 14px;
+  font-weight: 650;
+  padding: 0 7px;
+}
+.preview-toast p {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.preview-storage-notice {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 16px;
+  padding: 15px;
+  margin-bottom: 24px;
+  color: var(--secondary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.preview-storage-notice strong {
+  color: var(--text);
+}
+.preview-storage-notice p {
+  margin-top: 6px;
+}
+.preview-empty-plan {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-height: 98px;
+  padding: 18px;
+  border-radius: 21px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--accent-ink);
+}
+.preview-empty-plan span {
+  flex: 1;
+  min-width: 0;
+}
+.preview-empty-plan strong {
+  display: block;
+  color: var(--text);
+  font-size: 16px;
+}
+.preview-empty-plan small {
+  display: block;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  margin-top: 5px;
+}
+.preview-no-options {
+  color: var(--secondary);
+  font-size: 14px;
+  line-height: 1.6;
+  padding: 15px;
+}
 .preview-sheet {
   position: fixed;
   inset: auto 0 var(--sheet-bottom, 0px);

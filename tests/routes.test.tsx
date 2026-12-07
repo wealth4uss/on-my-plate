@@ -54,22 +54,12 @@ afterEach(() => {
 function navigation() {
   return within(screen.getByRole("navigation", { name: "Main navigation" }));
 }
-async function viewCategory(
-  user: ReturnType<typeof userEvent.setup>,
-  category: string,
-) {
-  await user.click(navigation().getByRole("link", { name: "My Foods" }));
-  await user.click(
-    within(screen.getByRole("group", { name: "Food categories" })).getByRole(
-      "button",
-      { name: category },
-    ),
-  );
-  await user.click(
-    screen.getByRole("button", {
-      name: `View planned ${category.toLowerCase()}`,
-    }),
-  );
+function viewCategory(category: string) {
+  const path = category === "Snacks" ? "/snacks" : `/${category.toLowerCase()}`;
+  act(() => {
+    window.history.pushState(null, "", path);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
 }
 
 describe("production tomato navigation and preserved routes", () => {
@@ -88,7 +78,7 @@ describe("production tomato navigation and preserved routes", () => {
       navigation()
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Today", "Week", "My Foods"]);
+    ).toEqual(["Today", "Week", "My Kitchen"]);
     expect(
       navigation()
         .getByRole("link", { name: "Today" })
@@ -165,7 +155,7 @@ describe("production tomato navigation and preserved routes", () => {
       ).toBeTruthy();
       expect(
         navigation()
-          .getByRole("link", { name: "My Foods" })
+          .getByRole("link", { name: "My Kitchen" })
           .getAttribute("aria-current"),
       ).toBe("page");
       await user.click(screen.getAllByRole("button", { name: add })[0]);
@@ -225,10 +215,10 @@ describe("production tomato navigation and preserved routes", () => {
     ).toBe("With tea");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(loadMeals().meals[0].id).toBe(original.id);
-    await viewCategory(user, "Lunch");
+    viewCategory("Lunch");
     expect(screen.queryByText("Eggs and avocado")).toBeNull();
     expect(screen.getByText("Nothing planned for today.")).toBeTruthy();
-    await viewCategory(user, "Breakfast");
+    viewCategory("Breakfast");
     expect(
       within(
         screen.getByRole("region", { name: "Today’s breakfast" }),
@@ -268,7 +258,7 @@ describe("production tomato navigation and preserved routes", () => {
         "2027-01-07",
       ),
     );
-    await user.click(navigation().getByRole("link", { name: "My Foods" }));
+    await user.click(navigation().getByRole("link", { name: "My Kitchen" }));
     act(() => window.history.back());
     await waitFor(() =>
       expect(
@@ -308,36 +298,27 @@ describe("production tomato navigation and preserved routes", () => {
     ).toBe(todayKey());
   });
 
-  it("opens My Foods as a full page, preserves category access, and reaches Settings from its header", async () => {
+  it("opens My Kitchen at the existing meals route and reaches Settings from its header", async () => {
     const user = userEvent.setup();
     render(<App />);
-    const foodsLink = navigation().getByRole("link", { name: "My Foods" });
+    const foodsLink = navigation().getByRole("link", { name: "My Kitchen" });
     expect(foodsLink.getAttribute("href")).toBe("/meals");
     await user.click(foodsLink);
     expect(
-      screen.getByRole("heading", { level: 1, name: /^My Foods/ }),
+      screen.getByRole("heading", { level: 1, name: /^My Kitchen/ }),
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(foodsLink.getAttribute("aria-current")).toBe("page");
-    const categories = within(
-      screen.getByRole("group", { name: "Food categories" }),
-    );
     expect(
-      categories.getAllByRole("button").map((button) => button.textContent),
-    ).toEqual(["Breakfast", "Lunch", "Dinner", "Snacks"]);
-    await user.click(categories.getByRole("button", { name: "Snacks" }));
-    await user.click(
-      screen.getByRole("button", { name: "View planned snacks" }),
-    );
-    expect(location.pathname).toBe("/snacks");
-    expect(
-      screen.getByRole("heading", { level: 1, name: /^Snacks/ }),
+      screen.getByRole("searchbox", { name: "Search ingredients" }),
     ).toBeTruthy();
     expect(
-      navigation()
-        .getByRole("link", { name: "My Foods" })
-        .getAttribute("aria-current"),
-    ).toBe("page");
+      screen.getByRole("heading", { name: "In your kitchen" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Food categories" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Add a custom ingredient" }),
+    ).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Open settings" }));
     expect(
       screen.getByRole("heading", { level: 1, name: /^Settings/ }),

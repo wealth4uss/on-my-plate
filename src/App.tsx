@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { undoGeneratedPlan } from "../shared/planUndo";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import {
   ArrowDownToLine,
@@ -10,8 +11,17 @@ import {
 } from "lucide-react";
 import { todayKey, weekDates } from "./lib/dates";
 import { createFullBackup, parseFullBackup } from "./lib/fullBackup";
-import { chooseSuggestedFoods, emptyFoodsSnapshot } from "./lib/foods";
-import type { Food } from "./lib/foods";
+import { emptyFoodsSnapshot } from "./lib/foods";
+import {
+  findRecipe,
+  matchRecipe,
+  suggestDay,
+  suggestWeek,
+} from "../shared/kitchen";
+import type { RecipeMatch } from "../shared/kitchen";
+import { useKitchen } from "./hooks/useKitchen";
+import { emptyKitchenSnapshot } from "./lib/kitchenStorage";
+import { RecipeSwap } from "../shared/RecipeSwap";
 import type { Category, Meal } from "./lib/meals";
 import type { MealActions, Path, ToastMessage } from "./lib/ui";
 import { MealEditor } from "./components/MealEditor";
@@ -19,7 +29,6 @@ import type { EditorState } from "./components/MealEditor";
 import { Modal } from "./components/Modal";
 import { RepeatMeal } from "./components/RepeatMeal";
 import { TomatoPlanner } from "./components/TomatoPlanner";
-import { CustomFood, SwapFood } from "./components/FoodDialogs";
 import { InstallApp, PwaNotice } from "./components/InstallApp";
 import { usePwa } from "./hooks/usePwa";
 import { CategoryPage } from "./pages/CategoryPage";
@@ -61,6 +70,7 @@ export default function App() {
   const { meals, mealsRef, storageError, rawCorrupt, persist } =
     useMeals(setToast);
   const library = useFoods(setToast);
+  const kitchen = useKitchen(setToast);
   const today = useDeviceToday();
   const route = useRoute(today);
   const theme = useTheme();
@@ -68,15 +78,30 @@ export default function App() {
   const [repeating, setRepeating] = useState<Meal | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [importing, setImporting] = useState(false);
-  const [customFoodOpen, setCustomFoodOpen] = useState(false);
+  const [kitchenSheetOpen, setKitchenSheetOpen] = useState(false);
   const [swapping, setSwapping] = useState<{
     meal?: Meal;
     category: Category;
     date: string;
   } | null>(null);
-  const [suggestions, setSuggestions] = useState<
-    Record<string, Partial<Record<Category, Food>>>
-  >({});
+  const suggestions = useMemo(() => {
+    const result: Record<string, Partial<Record<Category, RecipeMatch>>> = {};
+    for (const [date, plan] of Object.entries(kitchen.snapshot.plans)) {
+      result[date] = {};
+      for (const category of Object.keys(plan) as Category[]) {
+        const recipe = findRecipe(plan[category] ?? "");
+        if (recipe && recipe.categories.includes(category))
+          result[date][category] = matchRecipe(recipe, kitchen.availableIds);
+      }
+    }
+    // Opening Today already answers “what can I eat?”; explicit swaps are persisted.
+    if (route.path === "/")
+      result[route.date] = {
+        ...suggestDay(kitchen.availableIds, 0),
+        ...result[route.date],
+      };
+    return result;
+  }, [kitchen.snapshot, route.date, route.path]);
   const suggestionRound = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const toastActionRef = useRef<HTMLButtonElement>(null);
@@ -89,9 +114,10 @@ export default function App() {
       !repeating &&
       !confirmation &&
       !swapping &&
-      !customFoodOpen &&
+      !kitchenSheetOpen &&
       !storageError &&
-      !library.error,
+      !library.error &&
+      !kitchen.error,
   });
   useEffect(() => {
     if (toast?.action?.label === "Undo")
@@ -114,126 +140,102 @@ export default function App() {
     route.navigate(path, date, view ?? (date ? "day" : undefined));
   }
   function suggestToday() {
-    const selected = chooseSuggestedFoods(
-      library.foods,
-      library.favourites,
-      suggestionRound.current++,
-    );
-    const proposed: Partial<Record<Category, Food>> = {};
-    for (const category of ["breakfast", "lunch", "dinner"] as const)
-      if (
-        !mealsRef.current.some(
-          (meal) => meal.date === route.date && meal.category === category,
-        ) &&
-        selected[category]
-      )
-        proposed[category] = selected[category];
-    if (!Object.keys(proposed).length) {
-      if (
-        ["breakfast", "lunch", "dinner"].every((category) =>
-          mealsRef.current.some(
-            (meal) => meal.date === route.date && meal.category === category,
-          ),
-        )
-      )
-        setToast({
-          message:
-            "Your day is already planned. Swap a meal whenever you fancy a change.",
-        });
-      else {
-        navigate("/meals");
-        setToast({
-          message: "Choose a few favourites, then come back for suggestions.",
-        });
-      }
-      return;
-    }
-    setSuggestions((old) => ({ ...old, [route.date]: proposed }));
-    setToast({
-      message: "A few ideas from your favourites. Tap Keep to save a meal.",
-    });
-  }
-  function keepSuggestion(category: Category) {
-    const food = suggestions[route.date]?.[category];
-    if (!food) return;
-    if (
-      mealsRef.current.some(
-        (meal) => meal.date === route.date && meal.category === category,
-      )
-    ) {
+    const choices = suggestDay(kitchen.availableIds, ++suggestionRound.current);
+    if (!Object.keys(choices).length) {
+      navigate("/meals");
       setToast({
-        message: "You already have a meal planned here. Use Swap to change it.",
+        message:
+          "No matching meals yet. Add a few more ingredients to your kitchen.",
       });
       return;
     }
-    const meal: Meal = {
-      id: crypto.randomUUID(),
-      name: food.name,
-      category,
-      date: route.date,
-      note: "",
-    };
-    if (persist([...mealsRef.current, meal], "Meal added to your plate.")) {
-      setSuggestions((old) => ({
-        ...old,
-        [route.date]: { ...old[route.date], [category]: undefined },
-      }));
+    const next = { ...kitchen.snapshotRef.current.plans[route.date] };
+    for (const category of Object.keys(choices) as Category[]) {
+      if (
+        !mealsRef.current.some(
+          (meal) => meal.date === route.date && meal.category === category,
+        )
+      )
+        next[category] = choices[category]!.recipe.id;
     }
+    kitchen.setPlans(
+      { ...kitchen.snapshotRef.current.plans, [route.date]: next },
+      "Fresh ideas from your kitchen. Any missing essentials are shown.",
+    );
+  }
+  function keepSuggestion(category: Category, date = route.date) {
+    const choice = suggestions[date]?.[category];
+    if (!choice) return;
+    if (!choice.canPrepare) {
+      setToast({
+        message: `Still needed: ${choice.missingIngredients.map((item) => item.name).join(", ")}.`,
+        error: true,
+      });
+      return;
+    }
+    if (
+      mealsRef.current.some(
+        (meal) => meal.date === date && meal.category === category,
+      )
+    ) {
+      setToast({
+        message: "You already have a meal here. Use Swap to change it.",
+      });
+      return;
+    }
+    persist(
+      [
+        ...mealsRef.current,
+        {
+          id: crypto.randomUUID(),
+          name: choice.recipe.name,
+          date,
+          category,
+          note: "",
+        },
+      ],
+      "Meal added to your plate.",
+    );
   }
   function planWeek() {
     const dates = weekDates(route.date);
-    const generated: Meal[] = [];
+    const choices = suggestWeek(
+      kitchen.availableIds,
+      ++suggestionRound.current,
+    );
+    if (!choices.some((day) => Object.keys(day).length)) {
+      navigate("/meals");
+      setToast({
+        message:
+          "Add a few ingredients first. We’ll show what you can make and what’s missing.",
+      });
+      return;
+    }
+    const previous = kitchen.snapshotRef.current.plans;
+    const next = { ...previous };
     dates.forEach((date, index) => {
-      const choices = chooseSuggestedFoods(
-        library.foods,
-        library.favourites,
-        suggestionRound.current + index,
-      );
-      for (const category of ["breakfast", "lunch", "dinner"] as const) {
-        const food = choices[category];
+      next[date] = { ...next[date] };
+      for (const category of Object.keys(choices[index]) as Category[]) {
         if (
-          food &&
           !mealsRef.current.some(
             (meal) => meal.date === date && meal.category === category,
           )
         )
-          generated.push({
-            id: crypto.randomUUID(),
-            name: food.name,
-            date,
-            category,
-            note: "",
-          });
+          next[date][category] = choices[index][category]!.recipe.id;
       }
     });
-    suggestionRound.current++;
-    if (!generated.length) {
-      if (!library.favourites.size) {
-        navigate("/meals");
-        setToast({
-          message:
-            "Choose your favourites first, then plan your week with a tap.",
-        });
-      } else
-        setToast({
-          message:
-            "Your selected favourites are already planned this week. Swap a meal to change it.",
-        });
-      return;
-    }
-    const ids = new Set(generated.map((meal) => meal.id));
-    persist(
-      [...mealsRef.current, ...generated],
-      `${generated.length} meals planned. Your existing meals were kept.`,
-      {
-        label: "Undo",
-        run: () =>
-          persist(
-            mealsRef.current.filter((meal) => !ids.has(meal.id)),
-            "Weekly additions removed.",
-          ),
-      },
-    );
+    if (kitchen.setPlans(next))
+      setToast({
+        message:
+          "Seven days suggested. Missing ingredients are shown; your saved meals are kept.",
+        action: {
+          label: "Undo",
+          run: () =>
+            kitchen.setPlans((current) =>
+              undoGeneratedPlan(current, previous, next),
+            ),
+        },
+      });
   }
   function addMeal(
     chosen: Category = category ?? "breakfast",
@@ -279,6 +281,9 @@ export default function App() {
           library.rawCorrupt === undefined || library.hasWorkingSnapshot
             ? library.snapshotRef.current
             : undefined,
+          kitchen.rawCorrupt === undefined || kitchen.hasWorkingSnapshot
+            ? kitchen.snapshotRef.current
+            : undefined,
         ),
         `on-my-plate-${todayKey()}.json`,
       );
@@ -301,11 +306,17 @@ export default function App() {
       const imported = parseFullBackup(await file.text());
       setConfirmation({
         title: "Restore your meal plan?",
-        description: `Import ${imported.meals.length} ${imported.meals.length === 1 ? "meal" : "meals"} from “${file.name}”? This will replace the ${mealsRef.current.length} meals in your current plan.${imported.foods ? " Your favourites and custom foods will also be restored." : " Your food favourites will stay as they are."} Export a backup first if you want to keep them.`,
+        description: `Import ${imported.meals.length} ${imported.meals.length === 1 ? "meal" : "meals"} from “${file.name}”? This will replace the ${mealsRef.current.length} meals in your current plan.${imported.foods ? " Your previous food library will also be restored." : " Your previous food library will stay as it is."}${imported.kitchen ? " Your kitchen and suggestions will also be restored." : " Your kitchen will stay as it is."} Export a backup first if you want to keep them.`,
         label: "Restore this backup",
         action: () => {
           const previous = mealsRef.current;
           const previousFoods = library.snapshotRef.current;
+          const previousKitchen = kitchen.snapshotRef.current;
+          if (
+            imported.kitchen &&
+            !kitchen.applySnapshot(imported.kitchen, true)
+          )
+            return;
           if (imported.foods && !library.applySnapshot(imported.foods, true))
             return;
           persist(
@@ -315,6 +326,8 @@ export default function App() {
               label: "Undo",
               run: () => {
                 if (imported.foods) library.applySnapshot(previousFoods, true);
+                if (imported.kitchen)
+                  kitchen.applySnapshot(previousKitchen, true);
                 persist(previous, "Previous plan restored.");
               },
             },
@@ -343,9 +356,29 @@ export default function App() {
         view={route.view}
         meals={meals}
         foods={library.foods}
-        favourites={library.favourites}
         theme={theme.resolved}
-        suggestions={suggestions[route.date] ?? {}}
+        suggestions={suggestions}
+        kitchen={{
+          ingredients: kitchen.ingredients,
+          inventory: kitchen.inventory,
+          onAdd: kitchen.addIngredient,
+          onAvailability: kitchen.setAvailable,
+          onRemove: (id) => {
+            const removed = kitchen.removeIngredient(id);
+            if (removed)
+              setToast({
+                message: "Ingredient removed. Your planned meals are kept.",
+                action: {
+                  label: "Undo",
+                  run: () => kitchen.undoRemoval(removed),
+                },
+              });
+          },
+          onDialogChange: setKitchenSheetOpen,
+          migrationNotice: kitchen.snapshot.legacyFoodsPresent
+            ? "Your previous foods and saved meals are preserved. Add the ingredients you have at home to get kitchen-based suggestions."
+            : undefined,
+        }}
         actions={actions}
         onNavigate={navigate}
         onDate={(date) =>
@@ -356,21 +389,70 @@ export default function App() {
           )
         }
         onAdd={addMeal}
-        onFavourite={library.toggleFavourite}
-        onAddFood={() => setCustomFoodOpen(true)}
         onSuggestToday={suggestToday}
         onPlanWeek={planWeek}
         onSwap={(meal) =>
           setSwapping({ meal, category: meal.category, date: meal.date })
         }
         onKeepSuggestion={keepSuggestion}
-        onSwapSuggestion={(category) =>
-          setSwapping({ category, date: route.date })
-        }
+        onSwapSuggestion={(category, date) => setSwapping({ category, date })}
         onError={(message) => setToast({ message, error: true })}
         notices={
           <>
             <PwaNotice pwa={pwa} />
+            {kitchen.error && (
+              <div className="storage-warning" role="alert">
+                <CircleAlert size={20} />
+                <div>
+                  <strong>Your kitchen needs attention.</strong>
+                  <p>{kitchen.error}</p>
+                  <div className="warning-actions">
+                    <button
+                      className="text-button"
+                      onClick={
+                        kitchen.rawCorrupt !== undefined
+                          ? () =>
+                              download(
+                                kitchen.rawCorrupt!,
+                                "on-my-plate-kitchen-recovery.json",
+                              )
+                          : exportBackup
+                      }
+                    >
+                      {kitchen.rawCorrupt !== undefined
+                        ? "Download original kitchen"
+                        : "Export data"}
+                    </button>
+                    <button
+                      className="text-button"
+                      onClick={() => fileRef.current?.click()}
+                    >
+                      Restore a backup
+                    </button>
+                    {kitchen.rawCorrupt !== undefined && (
+                      <button
+                        className="text-button"
+                        onClick={() =>
+                          setConfirmation({
+                            title: "Start a fresh kitchen?",
+                            description:
+                              "This replaces unreadable kitchen data. Your saved meals and previous food library stay intact. Download the original first for recovery.",
+                            label: "Start fresh",
+                            action: () =>
+                              kitchen.applySnapshot(
+                                emptyKitchenSnapshot(),
+                                true,
+                              ),
+                          })
+                        }
+                      >
+                        Start fresh
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
             {storageError && (
               <div className="storage-warning" role="alert">
                 <CircleAlert size={20} />
@@ -540,22 +622,17 @@ export default function App() {
           </div>
         )}
       </TomatoPlanner>
-      {customFoodOpen && (
-        <CustomFood
-          onClose={() => setCustomFoodOpen(false)}
-          onSave={(name, category) => !!library.addFood({ name, category })}
-        />
-      )}
       {swapping && (
-        <SwapFood
+        <RecipeSwap
           category={swapping.category}
-          foods={library.foods}
+          availableIds={kitchen.availableIds}
           currentName={
             swapping.meal?.name ??
-            suggestions[swapping.date]?.[swapping.category]?.name
+            suggestions[swapping.date]?.[swapping.category]?.recipe.name
           }
+          requireAvailable={!!swapping.meal}
           onClose={() => setSwapping(null)}
-          onSave={(food) => {
+          onSave={(choice) => {
             if (swapping.meal) {
               const previous = mealsRef.current.find(
                 (meal) => meal.id === swapping.meal!.id,
@@ -569,26 +646,37 @@ export default function App() {
                 setSwapping(null);
                 return;
               }
+              if (!choice.recipe.categories.includes(previous.category)) {
+                setToast({
+                  message:
+                    "This meal’s category changed in another tab. Open Swap again to see suitable options.",
+                  error: true,
+                });
+                setSwapping(null);
+                return;
+              }
               if (
                 persist(
                   mealsRef.current.map((meal) =>
                     meal.id === previous.id
-                      ? { ...meal, name: food.name }
+                      ? { ...meal, name: choice.recipe.name }
                       : meal,
                   ),
-                  "A little change of plan. Looking good.",
+                  "Meal swapped. Your date and notes are kept.",
                 )
               )
                 setSwapping(null);
             } else {
-              setSuggestions((old) => ({
-                ...old,
-                [swapping.date]: {
-                  ...old[swapping.date],
-                  [swapping.category]: food,
-                },
-              }));
-              setSwapping(null);
+              if (
+                kitchen.setPlans({
+                  ...kitchen.snapshotRef.current.plans,
+                  [swapping.date]: {
+                    ...kitchen.snapshotRef.current.plans[swapping.date],
+                    [swapping.category]: choice.recipe.id,
+                  },
+                })
+              )
+                setSwapping(null);
             }
           }}
         />
@@ -627,7 +715,7 @@ export default function App() {
               )
             ) {
               if (route.path === "/planner")
-                route.navigate("/planner", meal.date);
+                route.navigate("/planner", meal.date, route.view);
               setEditor(null);
             } else
               return "Your original data is protected. Resolve the saved-data notice before saving.";

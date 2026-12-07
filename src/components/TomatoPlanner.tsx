@@ -11,7 +11,7 @@ import {
   Coffee,
   Cookie,
   Copy,
-  Heart,
+  ShoppingBasket,
   MoreHorizontal,
   Moon,
   Pencil,
@@ -28,7 +28,14 @@ import type { Food } from "../lib/foods";
 import { CATEGORIES } from "../lib/meals";
 import type { Category, Meal } from "../lib/meals";
 import type { MealActions, Path, PlannerView } from "../lib/ui";
-import { TomatoFoods } from "./TomatoFoods";
+import { KitchenScreen, RecipeStatus } from "../../shared/KitchenScreen";
+import type { KitchenScreenProps } from "../../shared/KitchenScreen";
+import type { RecipeMatch } from "../../shared/kitchen";
+import {
+  matchRecipe,
+  RECIPES,
+  normaliseIngredientName,
+} from "../../shared/kitchen";
 
 export const tomatoCategoryLabels: Record<Category, string> = {
   breakfast: "Breakfast",
@@ -55,21 +62,19 @@ export interface TomatoPlannerProps {
   date: string;
   view: PlannerView;
   meals: Meal[];
-  foods: Food[];
-  favourites: Set<string>;
+  foods?: Food[];
+  kitchen: KitchenScreenProps;
   theme: "light" | "dark";
-  suggestions: Partial<Record<Category, Food>>;
+  suggestions: Record<string, Partial<Record<Category, RecipeMatch>>>;
   actions: MealActions;
   onNavigate: (path: Path, date?: string, view?: PlannerView) => void;
   onDate: (date: string) => void;
   onAdd: (category?: Category, date?: string) => void;
-  onFavourite: (id: string) => void;
-  onAddFood: () => void;
   onSuggestToday: () => void;
   onPlanWeek: () => void;
   onSwap: (meal: Meal) => void;
-  onKeepSuggestion: (category: Category) => void;
-  onSwapSuggestion: (category: Category) => void;
+  onKeepSuggestion: (category: Category, date: string) => void;
+  onSwapSuggestion: (category: Category, date: string) => void;
   onError: (message: string) => void;
   notices?: ReactNode;
   children?: ReactNode;
@@ -189,16 +194,14 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
     date,
     view,
     meals,
-    foods,
-    favourites,
+    foods = [],
+    kitchen,
     theme,
     suggestions,
     actions,
     onNavigate,
     onDate,
     onAdd,
-    onFavourite,
-    onAddFood,
     onSuggestToday,
     onPlanWeek,
     onSwap,
@@ -223,7 +226,7 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
     : isWeek
       ? "This Week"
       : isFoods
-        ? "My Foods"
+        ? "My Kitchen"
         : path === "/settings"
           ? "Settings"
           : category
@@ -236,7 +239,13 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
   const plannedCategories = CATEGORIES.filter(
     (key) => key !== "snack" && dayMeals.some((meal) => meal.category === key),
   ).length;
-  const hasSuggestions = Object.keys(suggestions).length > 0;
+  const daySuggestions = suggestions[date] ?? {};
+  const hasSuggestions = Object.keys(daySuggestions).length > 0;
+  const availableIds = new Set(
+    kitchen.inventory
+      .filter((item) => item.available)
+      .map((item) => item.ingredientId),
+  );
   useEffect(() => {
     document.title = `${title} — On My Plate`;
     if (previousPath.current !== path) {
@@ -277,10 +286,19 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
           meal.name.trim().toLocaleLowerCase(),
     );
   }
+  function statusForSavedMeal(meal: Meal) {
+    const recipe = RECIPES.find(
+      (item) =>
+        item.categories.includes(meal.category) &&
+        normaliseIngredientName(item.name) ===
+          normaliseIngredientName(meal.name),
+    );
+    return recipe ? matchRecipe(recipe, availableIds) : undefined;
+  }
   function todaySection(chosen: Category) {
     const Icon = categoryIcons[chosen];
     const saved = dayMeals.filter((meal) => meal.category === chosen);
-    const proposed = suggestions[chosen];
+    const proposed = daySuggestions[chosen];
     return (
       <section
         className="today-meal"
@@ -323,6 +341,9 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                     foodFor(meal)?.detail ||
                     "Something to look forward to."}
                 </p>
+                {statusForSavedMeal(meal) && (
+                  <RecipeStatus match={statusForSavedMeal(meal)!} compact />
+                )}
               </button>
               <MealMenu meal={meal} actions={actions} />
             </div>
@@ -345,23 +366,25 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
           (proposed ? (
             <div className="today-meal-card">
               <div className="meal-card-content">
-                <TomatoFoodImage food={proposed} category={chosen} />
+                <TomatoFoodImage food={proposed.recipe} category={chosen} />
                 <div className="meal-copy">
-                  <h4>{proposed.name}</h4>
-                  <p>{proposed.detail}</p>
+                  <h4>{proposed.recipe.name}</h4>
+                  <p>{proposed.recipe.description}</p>
+                  <RecipeStatus match={proposed} />
                 </div>
               </div>
               <div className="meal-card-actions">
                 <button
-                  onClick={() => onSwapSuggestion(chosen)}
+                  onClick={() => onSwapSuggestion(chosen, date)}
                   aria-label={`Swap ${chosen} suggestion`}
                 >
                   <ArrowRightLeft size={16} />
                   Swap
                 </button>
                 <button
-                  onClick={() => onKeepSuggestion(chosen)}
+                  onClick={() => onKeepSuggestion(chosen, date)}
                   aria-label={`Keep ${chosen} suggestion`}
+                  disabled={!proposed.canPrepare}
                 >
                   <Check size={17} />
                   Keep
@@ -406,8 +429,8 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
     },
     {
       path: "/meals" as Path,
-      label: "My Foods",
-      Icon: Heart,
+      label: "My Kitchen",
+      Icon: ShoppingBasket,
       active: isFoods || !!category,
     },
   ];
@@ -431,7 +454,7 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
               }
             >
               <ChevronLeft size={21} />
-              {category ? "My Foods" : "Today"}
+              {category ? "My Kitchen" : "Today"}
             </a>
           ) : (
             <a
@@ -471,7 +494,7 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                 : isWeek
                   ? formatDate(date, { month: "long", year: "numeric" })
                   : isFoods
-                    ? "GOOD THINGS, HAND-PICKED"
+                    ? "GOOD THINGS AT HOME"
                     : category
                       ? "YOUR PERSONAL MEALS"
                       : "MAKE YOURSELF AT HOME"}
@@ -497,7 +520,7 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                 : isWeek
                   ? "A little plan. A much easier week."
                   : isFoods
-                    ? "Your favourites. Always an option."
+                    ? "What you have. What you can make."
                     : category
                       ? "The meals you’ve planned, ready to enjoy again."
                       : path === "/settings"
@@ -508,6 +531,37 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
           {notices}
           {isToday ? (
             <div className="preview-screen">
+              {!kitchen.inventory.some((item) => item.available) && (
+                <button
+                  className="kitchen-today-prompt"
+                  onClick={() => onNavigate("/meals")}
+                >
+                  <ShoppingBasket size={20} />
+                  <span>
+                    <strong>Start with what’s at home</strong>
+                    <small>
+                      Add your ingredients to find meals you can make.
+                    </small>
+                  </span>
+                  <ChevronRight size={18} />
+                </button>
+              )}
+              {kitchen.inventory.some((item) => item.available) &&
+                !hasSuggestions && (
+                  <button
+                    className="kitchen-today-prompt"
+                    onClick={() => onNavigate("/meals")}
+                  >
+                    <ShoppingBasket size={20} />
+                    <span>
+                      <strong>No matching meals yet</strong>
+                      <small>
+                        Add a few more ingredients to find a starting point.
+                      </small>
+                    </span>
+                    <ChevronRight size={18} />
+                  </button>
+                )}
               <div className="tomato-day-controls">
                 <button
                   className="circle-control"
@@ -566,11 +620,11 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                   (chosen) =>
                     chosen !== "snack" ||
                     dayMeals.some((meal) => meal.category === "snack") ||
-                    suggestions.snack,
+                    daySuggestions.snack,
                 ).map(todaySection)}
               </div>
               {!dayMeals.some((meal) => meal.category === "snack") &&
-                !suggestions.snack && (
+                !daySuggestions.snack && (
                   <button
                     className="tomato-add-snack"
                     onClick={() => onAdd("snack", date)}
@@ -593,7 +647,7 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                 <ArrowRight size={19} />
               </button>
               <p className="action-footnote">
-                Ideas from your favourites. Nothing is saved until you Keep it.
+                Based on your kitchen. Missing essentials are always shown.
               </p>
             </div>
           ) : isWeek ? (
@@ -653,7 +707,8 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                     <strong>{formatDate(day, { day: "numeric" })}</strong>
                     <i
                       className={
-                        meals.some((meal) => meal.date === day)
+                        meals.some((meal) => meal.date === day) ||
+                        Object.keys(suggestions[day] ?? {}).length
                           ? "has-plan"
                           : ""
                       }
@@ -670,8 +725,7 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                 <ArrowRight size={19} />
               </button>
               <p className="action-footnote">
-                Fill unplanned meals from your favourites. Your existing plan
-                stays.
+                Seven days from the same kitchen. Your saved meals stay.
               </p>
               <div className="week-day-list">
                 {days.map((day) => {
@@ -682,6 +736,13 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                         CATEGORIES.indexOf(a.category) -
                         CATEGORIES.indexOf(b.category),
                     );
+                  const proposed = CATEGORIES.flatMap((chosen) => {
+                    const match = suggestions[day]?.[chosen];
+                    return match &&
+                      !planned.some((meal) => meal.category === chosen)
+                      ? [{ category: chosen, match }]
+                      : [];
+                  });
                   return (
                     <section
                       className={`week-day ${date === day ? "selected-day" : ""}`}
@@ -716,7 +777,7 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                           </button>
                         )}
                       </div>
-                      {planned.length ? (
+                      {planned.length || proposed.length ? (
                         <div className="week-day-card">
                           {planned.map((meal) => {
                             const Icon = categoryIcons[meal.category];
@@ -736,6 +797,12 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                                     {tomatoCategoryLabels[meal.category]}
                                   </span>
                                   <h3>{meal.name}</h3>
+                                  {statusForSavedMeal(meal) && (
+                                    <RecipeStatus
+                                      match={statusForSavedMeal(meal)!}
+                                      compact
+                                    />
+                                  )}
                                 </button>
                                 <button
                                   className="week-swap"
@@ -745,6 +812,43 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
                                   <ArrowRightLeft size={17} />
                                 </button>
                                 <MealMenu meal={meal} actions={actions} />
+                              </div>
+                            );
+                          })}
+                          {proposed.map(({ category: chosen, match }) => {
+                            const Icon = categoryIcons[chosen];
+                            return (
+                              <div
+                                className="week-meal-row kitchen-week-proposal"
+                                key={`suggestion-${chosen}`}
+                              >
+                                <span
+                                  className={`week-category-icon category-${chosen}`}
+                                >
+                                  <Icon size={18} />
+                                </span>
+                                <div className="kitchen-week-copy">
+                                  <span className="week-meal-category">
+                                    {tomatoCategoryLabels[chosen]} · Suggested
+                                  </span>
+                                  <h3>{match.recipe.name}</h3>
+                                  <RecipeStatus match={match} compact />
+                                </div>
+                                <button
+                                  className="week-swap"
+                                  aria-label={`Swap ${chosen} suggestion on ${day}`}
+                                  onClick={() => onSwapSuggestion(chosen, day)}
+                                >
+                                  <ArrowRightLeft size={17} />
+                                </button>
+                                <button
+                                  className="kitchen-week-keep"
+                                  aria-label={`Keep ${chosen} suggestion on ${day}`}
+                                  disabled={!match.canPrepare}
+                                  onClick={() => onKeepSuggestion(chosen, day)}
+                                >
+                                  <Check size={19} />
+                                </button>
                               </div>
                             );
                           })}
@@ -780,13 +884,7 @@ export function TomatoPlanner(props: TomatoPlannerProps) {
               </div>
             </div>
           ) : isFoods ? (
-            <TomatoFoods
-              foods={foods}
-              selected={favourites}
-              onToggle={onFavourite}
-              onAddCustom={onAddFood}
-              onViewCategory={(chosen) => onNavigate(categoryPaths[chosen])}
-            />
+            <KitchenScreen {...kitchen} />
           ) : (
             <div className="tomato-legacy-content">{children}</div>
           )}

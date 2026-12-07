@@ -9,6 +9,7 @@ import {
   vi,
 } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -20,6 +21,8 @@ import App from "../src/App";
 import { addDays, todayKey, weekDates } from "../src/lib/dates";
 import { loadMeals, createBackup, STORAGE_KEY } from "../src/lib/meals";
 import { loadFoods, FOODS_STORAGE_KEY } from "../src/lib/foods";
+import { loadKitchen, KITCHEN_STORAGE_KEY } from "../src/lib/kitchenStorage";
+import { findRecipe } from "../shared/kitchen";
 
 let backup: Blob | null;
 beforeAll(() => {
@@ -82,6 +85,20 @@ async function add(
   await user.click(sheet.getByRole("radio", { name: category }));
   if (note) await user.type(sheet.getByLabelText(/A note to yourself/), note);
   await user.click(sheet.getByRole("button", { name: "Save meal" }));
+}
+async function stock(
+  user: ReturnType<typeof userEvent.setup>,
+  names: string[],
+) {
+  const search = screen.getByRole("searchbox", { name: "Search ingredients" });
+  for (const name of names) {
+    await user.clear(search);
+    await user.type(search, name);
+    await user.click(
+      screen.getByRole("button", { name: `Add ${name} to My Kitchen` }),
+    );
+  }
+  await user.clear(search);
 }
 async function readBlob(blob: Blob) {
   return new Promise<string>((resolve) => {
@@ -164,20 +181,11 @@ describe("mobile meal-planning journeys", () => {
       (screen.getByLabelText("Jump to date") as HTMLInputElement).value,
     ).toBe("2027-01-07");
 
+    await user.click(screen.getByLabelText("Options for Lemon chicken soup"));
     await user.click(
-      bottomNavigation().getByRole("link", { name: "My Foods" }),
-    );
-    await user.click(
-      within(screen.getByRole("group", { name: "Food categories" })).getByRole(
-        "button",
-        { name: "Lunch" },
-      ),
-    );
-    await user.click(
-      screen.getByRole("button", { name: "View planned lunch" }),
-    );
-    await user.click(
-      screen.getByRole("button", { name: "Use Lemon chicken soup again" }),
+      screen.getByRole("button", {
+        name: "Copy Lemon chicken soup to another day",
+      }),
     );
     const copy = within(screen.getByRole("dialog"));
     fireEvent.change(copy.getByLabelText("Date"), {
@@ -252,50 +260,31 @@ describe("mobile meal-planning journeys", () => {
     ).toBeNull();
   });
 
-  it("uses selected favourites for suggestions, saves only on Keep, and swaps without losing the original identity or note", async () => {
+  it("automatically matches kitchen ingredients, keeps only on request, and swaps a saved meal without losing its identity or note", async () => {
     const user = userEvent.setup();
     const app = render(<App />);
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
     await user.click(
-      bottomNavigation().getByRole("link", { name: "My Foods" }),
+      bottomNavigation().getByRole("link", { name: "My Kitchen" }),
     );
-    expect(screen.getByText("0 favourites")).toBeTruthy();
-    await user.click(
-      screen.getByRole("button", {
-        name: "Avocado & eggs on toast, not a favourite",
-      }),
-    );
-    await user.click(
-      screen.getByRole("button", {
-        name: "Berry overnight oats, not a favourite",
-      }),
-    );
-    expect(loadFoods().snapshot.favouriteIds).toEqual([
-      "avocado-toast",
-      "berry-oats",
-    ]);
+    await stock(user, ["Eggs", "Bread", "Cooking oil", "Water"]);
+    const inventory = loadKitchen().snapshot.inventory;
+    expect(inventory).toHaveLength(4);
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
-
     await user.click(bottomNavigation().getByRole("link", { name: "Today" }));
-    await user.click(screen.getByRole("button", { name: "Suggest for today" }));
+    const breakfast = within(screen.getByRole("region", { name: "Breakfast" }));
+    expect(breakfast.getByText("Ready to make")).toBeTruthy();
     expect(loadMeals().meals).toEqual([]);
-    expect(
-      screen.getByRole("button", { name: "Keep breakfast suggestion" }),
-    ).toBeTruthy();
     await user.click(
-      screen.getByRole("button", { name: "Keep breakfast suggestion" }),
+      breakfast.getByRole("button", { name: "Keep breakfast suggestion" }),
     );
     const saved = loadMeals().meals[0];
-    expect(loadMeals().meals).toHaveLength(1);
     expect(saved).toMatchObject({
+      name: "Eggs on toast",
       date: todayKey(),
       category: "breakfast",
       note: "",
     });
-    expect(["Avocado & eggs on toast", "Berry overnight oats"]).toContain(
-      saved.name,
-    );
-
     await user.click(
       screen.getByRole("button", { name: `Edit ${saved.name}` }),
     );
@@ -309,147 +298,330 @@ describe("mobile meal-planning journeys", () => {
       screen.getByRole("button", { name: `Swap ${saved.name}` }),
     );
     const swap = within(screen.getByRole("dialog"));
-    const alternative =
-      saved.name === "Avocado & eggs on toast"
-        ? "Berry overnight oats"
-        : "Avocado & eggs on toast";
-    await user.click(
-      swap.getByRole("radio", {
-        name: new RegExp(alternative.replace(/[&]/g, "&")),
-      }),
-    );
+    await user.click(swap.getByRole("radio", { name: /Boiled eggs & bread/ }));
     await user.click(swap.getByRole("button", { name: "This sounds good" }));
     expect(loadMeals().meals).toEqual([
-      { ...saved, name: alternative, note: "Keep this little note" },
+      { ...saved, name: "Boiled eggs & bread", note: "Keep this little note" },
     ]);
+    expect(loadKitchen().snapshot.inventory).toEqual(inventory);
     app.unmount();
     render(<App />);
     expect(
-      screen.getByRole("button", { name: `Edit ${alternative}` }),
+      screen.getByRole("button", { name: "Edit Boiled eggs & bread" }),
     ).toBeTruthy();
-    expect(loadFoods().snapshot.favouriteIds).toEqual([
-      "avocado-toast",
-      "berry-oats",
-    ]);
     expect(loadMeals().meals[0].id).toBe(saved.id);
+    expect(loadKitchen().snapshot.inventory).toEqual(inventory);
   });
 
-  it("plans a whole week from favourites, preserves existing records, provides Undo, and never duplicates a second run", async () => {
+  it("keeps a newer category change from another tab when an older Swap sheet is saved", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await add(user, "My saved breakfast", "Breakfast", "Original note");
+    const original = loadMeals().meals[0];
+    await user.click(
+      bottomNavigation().getByRole("link", { name: "My Kitchen" }),
+    );
+    await stock(user, ["Eggs", "Bread", "Cooking oil", "Water"]);
+    await user.click(bottomNavigation().getByRole("link", { name: "Today" }));
+    await user.click(
+      screen.getByRole("button", { name: "Swap My saved breakfast" }),
+    );
+    const swap = within(screen.getByRole("dialog"));
+    await user.click(swap.getByRole("radio", { name: /Boiled eggs & bread/ }));
+    const latest = {
+      ...original,
+      name: "Other tab dinner",
+      category: "dinner" as const,
+      note: "Updated in another tab",
+    };
+    const oldValue = localStorage.getItem(STORAGE_KEY);
+    const newValue = JSON.stringify({ version: 1, meals: [latest] });
+    act(() => {
+      localStorage.setItem(STORAGE_KEY, newValue);
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: STORAGE_KEY,
+          oldValue,
+          newValue,
+          storageArea: localStorage,
+        }),
+      );
+    });
+    await user.click(swap.getByRole("button", { name: "This sounds good" }));
+    expect(loadMeals().meals).toEqual([latest]);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(newValue);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "category changed in another tab",
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Dinner" })).getByRole(
+        "button",
+        { name: "Edit Other tab dinner" },
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the Week view after editing a saved meal and moving its date", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await add(user, "My week lunch", "Lunch", "Keep this note");
+    const original = loadMeals().meals[0];
+    await user.click(bottomNavigation().getByRole("link", { name: "Week" }));
+    expect(new URLSearchParams(location.search).get("view")).toBe("week");
+    await user.click(
+      screen.getByRole("button", { name: "Edit My week lunch" }),
+    );
+    const editor = within(screen.getByRole("dialog"));
+    await user.clear(editor.getByLabelText(/Meal name/));
+    await user.type(editor.getByLabelText(/Meal name/), "My updated lunch");
+    const nextDate = addDays(original.date, 1);
+    fireEvent.change(editor.getByLabelText("Date"), {
+      target: { value: nextDate },
+    });
+    await user.click(editor.getByRole("button", { name: "Save meal" }));
+    expect(location.pathname).toBe("/planner");
+    expect(new URLSearchParams(location.search).get("view")).toBe("week");
+    expect(new URLSearchParams(location.search).get("date")).toBe(nextDate);
+    expect(
+      screen.getByRole("heading", { level: 1, name: /^This Week/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Edit My updated lunch" }),
+    ).toBeTruthy();
+    expect(loadMeals().meals).toEqual([
+      { ...original, name: "My updated lunch", date: nextDate },
+    ]);
+  });
+
+  it("shows missing essentials and prevents an incomplete idea from being kept", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      bottomNavigation().getByRole("link", { name: "My Kitchen" }),
+    );
+    await stock(user, ["Rice"]);
+    await user.click(bottomNavigation().getByRole("link", { name: "Today" }));
+    const lunch = within(screen.getByRole("region", { name: "Lunch" }));
+    expect(lunch.getByText("A few things missing")).toBeTruthy();
+    expect(lunch.getByText("Needs beans, water")).toBeTruthy();
+    const keep = lunch.getByRole("button", {
+      name: "Keep lunch suggestion",
+    }) as HTMLButtonElement;
+    expect(keep.disabled).toBe(true);
+    await user.click(keep);
+    expect(loadMeals().meals).toEqual([]);
+    expect(
+      screen.queryByRole("button", { name: "Keep breakfast suggestion" }),
+    ).toBeNull();
+    await user.click(
+      bottomNavigation().getByRole("link", { name: "My Kitchen" }),
+    );
+    await stock(user, ["Beans", "Water"]);
+    await user.click(bottomNavigation().getByRole("link", { name: "Today" }));
+    const readyLunch = within(screen.getByRole("region", { name: "Lunch" }));
+    expect(readyLunch.getByText("Ready to make")).toBeTruthy();
+    expect(
+      (
+        readyLunch.getByRole("button", {
+          name: "Keep lunch suggestion",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+    await user.click(
+      readyLunch.getByRole("button", { name: "Keep lunch suggestion" }),
+    );
+    expect(loadMeals().meals).toMatchObject([
+      { name: "Rice & beans", category: "lunch" },
+    ]);
+  });
+
+  it("generates seven days of persisted kitchen suggestions across a year boundary, preserves existing meals, and supports Undo", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 11, 31, 12));
     const user = userEvent.setup();
-    render(<App />);
+    const app = render(<App />);
     await add(user, "My original dinner", "Dinner", "Keep this plan exactly");
     const original = loadMeals().meals[0];
     await user.click(
-      bottomNavigation().getByRole("link", { name: "My Foods" }),
+      bottomNavigation().getByRole("link", { name: "My Kitchen" }),
     );
-    await user.click(
-      screen.getByRole("button", {
-        name: "Avocado & eggs on toast, not a favourite",
-      }),
-    );
-    const categories = within(
-      screen.getByRole("group", { name: "Food categories" }),
-    );
-    await user.click(categories.getByRole("button", { name: "Lunch" }));
-    await user.click(
-      screen.getByRole("button", {
-        name: "Chicken & avocado rice bowl, not a favourite",
-      }),
-    );
-    await user.click(categories.getByRole("button", { name: "Dinner" }));
-    await user.click(
-      screen.getByRole("button", {
-        name: "Tomato & basil pasta, not a favourite",
-      }),
-    );
+    await stock(user, [
+      "Rice",
+      "Eggs",
+      "Bread",
+      "Cooking oil",
+      "Water",
+      "Tomatoes",
+      "Onions",
+      "Beans",
+      "Plantain",
+      "Palm oil",
+      "Pepper",
+    ]);
+    const inventory = loadKitchen().snapshot.inventory;
+    const previousPlans = loadKitchen().snapshot.plans;
     await user.click(bottomNavigation().getByRole("link", { name: "Week" }));
     await user.click(screen.getByRole("button", { name: "Plan my week" }));
-    const planned = loadMeals().meals;
-    expect(planned).toHaveLength(21);
-    expect(planned).toContainEqual(original);
-    expect(new Set(planned.map((meal) => meal.id)).size).toBe(21);
-    for (const date of weekDates("2026-12-31")) {
-      expect(
-        planned
-          .filter((meal) => meal.date === date)
-          .map((meal) => meal.category)
-          .sort(),
-      ).toEqual(["breakfast", "dinner", "lunch"]);
+    const planned = loadKitchen().snapshot.plans;
+    const dates = weekDates("2026-12-31");
+    expect(Object.keys(planned)).toEqual(dates);
+    for (const date of dates) {
+      for (const category of ["breakfast", "lunch", "dinner"] as const) {
+        if (date === original.date && category === original.category) {
+          expect(planned[date][category]).toBeUndefined();
+        } else {
+          expect(findRecipe(planned[date][category]!)?.categories).toContain(
+            category,
+          );
+        }
+      }
     }
+    expect(loadMeals().meals).toEqual([original]);
+    expect(loadKitchen().snapshot.inventory).toEqual(inventory);
     await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(loadKitchen().snapshot.plans).toEqual(previousPlans);
     expect(loadMeals().meals).toEqual([original]);
     await user.click(screen.getByRole("button", { name: "Plan my week" }));
-    const secondPlan = loadMeals().meals;
-    await user.click(screen.getByRole("button", { name: "Plan my week" }));
-    expect(loadMeals().meals).toEqual(secondPlan);
-    expect(loadMeals().meals).toHaveLength(21);
-    expect(loadMeals().meals.find((meal) => meal.id === original.id)).toEqual(
-      original,
-    );
+    const persistedPlans = loadKitchen().snapshot.plans;
+    app.unmount();
+    render(<App />);
+    expect(loadKitchen().snapshot.plans).toEqual(persistedPlans);
+    expect(loadKitchen().snapshot.inventory).toEqual(inventory);
+    expect(loadMeals().meals).toEqual([original]);
+    expect(
+      screen.getByRole("button", { name: "Edit My original dinner" }),
+    ).toBeTruthy();
   });
 
-  it("persists custom foods and restores them with meals while keeping old meal-only backups compatible", async () => {
+  it("marks ingredients unavailable, removes and undoes them, and preserves saved meals through refresh", async () => {
+    const user = userEvent.setup();
+    const app = render(<App />);
+    await add(user, "My saved breakfast", "Breakfast", "Already planned");
+    const originalBytes = localStorage.getItem(STORAGE_KEY);
+    await user.click(
+      bottomNavigation().getByRole("link", { name: "My Kitchen" }),
+    );
+    await stock(user, ["Eggs"]);
+    await user.click(screen.getByRole("button", { name: "Eggs, available" }));
+    expect(loadKitchen().snapshot.inventory).toEqual([
+      { ingredientId: "eggs", available: false },
+    ]);
+    await user.click(screen.getByRole("button", { name: "Actions for Eggs" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Remove from My Kitchen",
+      }),
+    );
+    expect(loadKitchen().snapshot.inventory).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(
+      screen
+        .getByRole("button", { name: "Eggs, unavailable" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(loadKitchen().snapshot.inventory).toEqual([
+      { ingredientId: "eggs", available: false },
+    ]);
+    await user.click(screen.getByRole("button", { name: "Actions for Eggs" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Remove from My Kitchen",
+      }),
+    );
+    app.unmount();
+    render(<App />);
+    expect(loadKitchen().snapshot.inventory).toEqual([]);
+    expect(
+      screen.queryByRole("button", { name: "Eggs, available" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Eggs, unavailable" }),
+    ).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(originalBytes);
+    await stock(user, ["Eggs"]);
+    expect(
+      screen.getByRole("button", { name: "Eggs, available" }),
+    ).toBeTruthy();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(originalBytes);
+  });
+
+  it("adds custom ingredients without meal categorisation and keeps legacy data, new kitchen data and meals in portable backups", async () => {
+    const legacyFoods = {
+      version: 1,
+      customFoods: [
+        {
+          id: "legacy-food",
+          name: "My old rice bowl",
+          category: "lunch",
+          detail: "Keep this old favourite",
+        },
+      ],
+      favouriteIds: ["legacy-food"],
+    };
+    const oldBytes = JSON.stringify(legacyFoods);
+    localStorage.setItem(FOODS_STORAGE_KEY, oldBytes);
     const user = userEvent.setup();
     let app = render(<App />);
     await user.click(
-      bottomNavigation().getByRole("link", { name: "My Foods" }),
+      bottomNavigation().getByRole("link", { name: "My Kitchen" }),
     );
-    await user.click(screen.getByRole("button", { name: "Add a custom food" }));
+    expect(
+      screen.getByText(/Your previous foods and saved meals are preserved/),
+    ).toBeTruthy();
+    expect(loadKitchen().snapshot.inventory).toEqual([]);
+    await user.click(
+      screen.getByRole("button", { name: "Add a custom ingredient" }),
+    );
     const custom = within(screen.getByRole("dialog"));
-    await user.type(
-      custom.getByLabelText("Food name"),
-      "Egusi soup & pounded yam",
-    );
-    await user.click(custom.getByRole("radio", { name: "Lunch" }));
-    await user.click(custom.getByRole("button", { name: "Close dialog" }));
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Keep editing" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Keep editing" }));
-    expect((screen.getByLabelText("Food name") as HTMLInputElement).value).toBe(
-      "Egusi soup & pounded yam",
-    );
-    await user.click(screen.getByRole("button", { name: "Add to My Foods" }));
-    const foodSnapshot = loadFoods().snapshot;
-    expect(foodSnapshot.customFoods).toMatchObject([
-      { name: "Egusi soup & pounded yam", category: "lunch" },
+    expect(custom.queryByRole("radio")).toBeNull();
+    await user.type(custom.getByLabelText("Ingredient name"), "Garden eggs");
+    await user.click(custom.getByRole("button", { name: "Close sheet" }));
+    expect(custom.getByText("Discard this ingredient?")).toBeTruthy();
+    await user.click(custom.getByRole("button", { name: "Keep editing" }));
+    expect(
+      (custom.getByLabelText("Ingredient name") as HTMLInputElement).value,
+    ).toBe("Garden eggs");
+    await user.click(custom.getByRole("button", { name: "Add to My Kitchen" }));
+    const kitchenSnapshot = loadKitchen().snapshot;
+    expect(kitchenSnapshot.customIngredients).toMatchObject([
+      { name: "Garden eggs" },
     ]);
-    expect(foodSnapshot.favouriteIds).toEqual([foodSnapshot.customFoods[0].id]);
+    expect(kitchenSnapshot.inventory).toEqual([
+      {
+        ingredientId: kitchenSnapshot.customIngredients[0].id,
+        available: true,
+      },
+    ]);
+    expect(localStorage.getItem(FOODS_STORAGE_KEY)).toBe(oldBytes);
     app.unmount();
     app = render(<App />);
     await user.type(
-      screen.getByRole("searchbox", { name: "Search your foods" }),
-      "Egusi",
+      screen.getByRole("searchbox", { name: "Search ingredients" }),
+      "Garden",
     );
     expect(
       screen
-        .getByRole("button", { name: "Egusi soup & pounded yam, favourite" })
+        .getByRole("button", { name: "Garden eggs, available" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
     await user.click(bottomNavigation().getByRole("link", { name: "Today" }));
-    await user.click(screen.getByRole("button", { name: "Suggest for today" }));
-    await user.click(
-      screen.getByRole("button", { name: "Keep lunch suggestion" }),
-    );
+    await add(user, "Legacy tomato soup", "Lunch", "Preserve this too");
     const meals = loadMeals().meals;
-    expect(meals).toMatchObject([
-      { name: "Egusi soup & pounded yam", category: "lunch", date: todayKey() },
-    ]);
     await user.click(screen.getByRole("button", { name: "Open settings" }));
     await user.click(screen.getByRole("button", { name: "Export data" }));
     const content = await readBlob(backup!);
     expect(JSON.parse(content)).toMatchObject({
       version: 1,
       meals,
-      foods: foodSnapshot,
+      foods: legacyFoods,
+      kitchen: kitchenSnapshot,
     });
 
     const replacement = {
       ...meals[0],
       id: "legacy-import",
-      name: "Legacy tomato soup",
+      name: "Older backup soup",
     };
     const legacyFile = new File([createBackup([replacement])], "legacy.json", {
       type: "application/json",
@@ -462,10 +634,11 @@ describe("mobile meal-planning journeys", () => {
       await screen.findByRole("button", { name: "Restore this backup" }),
     );
     expect(loadMeals().meals).toEqual([replacement]);
-    expect(loadFoods().snapshot).toEqual(foodSnapshot);
+    expect(loadKitchen().snapshot).toEqual(kitchenSnapshot);
+    expect(localStorage.getItem(FOODS_STORAGE_KEY)).toBe(oldBytes);
     await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(loadMeals().meals).toEqual(meals);
-    expect(loadFoods().snapshot).toEqual(foodSnapshot);
+    expect(loadKitchen().snapshot).toEqual(kitchenSnapshot);
 
     app.unmount();
     localStorage.clear();
@@ -480,11 +653,14 @@ describe("mobile meal-planning journeys", () => {
       await screen.findByRole("button", { name: "Restore this backup" }),
     );
     expect(loadMeals().meals).toEqual(meals);
-    expect(loadFoods().snapshot).toEqual(foodSnapshot);
-    expect(localStorage.getItem(FOODS_STORAGE_KEY)).not.toBeNull();
+    expect(loadFoods().snapshot).toEqual(legacyFoods);
+    expect(loadKitchen().snapshot).toEqual(kitchenSnapshot);
+    expect(localStorage.getItem(KITCHEN_STORAGE_KEY)).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(loadMeals().meals).toEqual([]);
     expect(loadFoods().snapshot.customFoods).toEqual([]);
-    expect(loadFoods().snapshot.favouriteIds).toEqual([]);
+    expect(loadKitchen().snapshot.inventory).toEqual([]);
+    expect(loadKitchen().snapshot.customIngredients).toEqual([]);
+    expect(loadKitchen().snapshot.plans).toEqual({});
   });
 });

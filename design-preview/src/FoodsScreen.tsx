@@ -9,6 +9,8 @@ import {
   Search,
   Sun,
   X,
+  MoreHorizontal,
+  RotateCcw,
 } from "lucide-react";
 import type { Food, FoodCategory } from "./model";
 import "./foods.css";
@@ -18,6 +20,9 @@ interface Props {
   selected: Set<string>;
   onToggle: (id: string) => void;
   onAddCustom: () => void;
+  onFoodActions: (food: Food) => void;
+  removedCount: number;
+  onRestoreRemoved: () => void;
 }
 
 const categories = [
@@ -27,7 +32,15 @@ const categories = [
   { id: "snacks", label: "Snacks", Icon: Cookie },
 ] as const;
 
-export function FoodsScreen({ foods, selected, onToggle, onAddCustom }: Props) {
+export function FoodsScreen({
+  foods,
+  selected,
+  onToggle,
+  onAddCustom,
+  onFoodActions,
+  removedCount,
+  onRestoreRemoved,
+}: Props) {
   const [category, setCategory] = useState<FoodCategory>("breakfast");
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -128,37 +141,49 @@ export function FoodsScreen({ foods, selected, onToggle, onAddCustom }: Props) {
                 (item) => item.id === food.category,
               )!.Icon;
               return (
-                <button
-                  type="button"
+                <div
                   className={`foods-row ${chosen ? "foods-row-selected" : ""}`}
-                  aria-label={`${food.name}, ${chosen ? "favourite" : "not a favourite"}`}
-                  aria-pressed={chosen}
                   key={food.id}
-                  onClick={() => onToggle(food.id)}
                 >
-                  <span
-                    className={`foods-thumbnail ${!food.image ? "foods-thumbnail-fallback" : ""}`}
+                  <button
+                    className="foods-select-food"
+                    type="button"
+                    aria-label={`${food.name}, ${chosen ? "favourite" : "not a favourite"}`}
+                    aria-pressed={chosen}
+                    onClick={() => onToggle(food.id)}
                   >
-                    {food.image ? (
-                      <img
-                        src={food.image}
-                        alt=""
-                        width="54"
-                        height="54"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <FoodIcon size={23} strokeWidth={1.5} />
-                    )}
-                  </span>
-                  <span className="foods-row-copy">
-                    <span className="foods-row-name">{food.name}</span>
-                    <span className="foods-row-detail">{food.detail}</span>
-                  </span>
-                  <span className="foods-selection" aria-hidden="true">
-                    {chosen && <Check size={15} strokeWidth={2.7} />}
-                  </span>
-                </button>
+                    <span
+                      className={`foods-thumbnail ${!food.image ? "foods-thumbnail-fallback" : ""}`}
+                    >
+                      {food.image ? (
+                        <img
+                          src={food.image}
+                          alt=""
+                          width="54"
+                          height="54"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <FoodIcon size={23} strokeWidth={1.5} />
+                      )}
+                    </span>
+                    <span className="foods-row-copy">
+                      <span className="foods-row-name">{food.name}</span>
+                      <span className="foods-row-detail">{food.detail}</span>
+                    </span>
+                    <span className="foods-selection" aria-hidden="true">
+                      {chosen && <Check size={15} strokeWidth={2.7} />}
+                    </span>
+                  </button>
+                  <button
+                    className="foods-options"
+                    type="button"
+                    aria-label={`Actions for ${food.name}`}
+                    onClick={() => onFoodActions(food)}
+                  >
+                    <MoreHorizontal size={20} aria-hidden="true" />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -182,6 +207,16 @@ export function FoodsScreen({ foods, selected, onToggle, onAddCustom }: Props) {
         </span>
         <span>Add a custom food</span>
       </button>
+      {removedCount > 0 && (
+        <button
+          className="foods-restore-removed"
+          type="button"
+          onClick={onRestoreRemoved}
+        >
+          <RotateCcw size={16} aria-hidden="true" />
+          Removed foods ({removedCount})
+        </button>
+      )}
       <p className="foods-footnote">
         The things you love, ready when you need them.
       </p>
